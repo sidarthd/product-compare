@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Product Compare — Top 5 Stores &amp; Online Vendors</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<header>
+  <h1>Product Compare</h1>
+  <p>Pick a category and sub-category to find the top 5 physical stores and online vendors by price and ratings.</p>
+</header>
+
+<div id="view-compare">
+<ol class="steps">
+  <li data-step="1" class="active">Choose</li>
+  <li data-step="2">Top 5 vendors</li>
+</ol>
+
+<main>
+  <section id="step-1" class="step">
+    <h2>1. What are you looking for?</h2>
+    <div class="selects">
+      <label class="field">Category
+        <select id="category-select"><option value="">Loading…</option></select>
+      </label>
+      <label class="field">Sub-category
+        <select id="subcategory-select" disabled><option value="">Choose a category first</option></select>
+      </label>
+      <label class="field">City <small class="muted">(for shops near you; optional)</small>
+        <select id="city-select"><option value="">All India</option></select>
+      </label>
+    </div>
+    <button id="find-btn" disabled>Search</button>
+  </section>
+
+  <section id="step-2" class="step hidden">
+    <h2>2. Top 5 vendors: <span id="chosen-sub"></span></h2>
+    <div id="source-bar" class="source-bar"></div>
+
+    <div class="vendor-panels">
+      <div class="panel">
+        <h4>Top 5 Stores — Ratings-wise <span id="stores-where" class="muted"></span></h4>
+        <div id="stores"><p class="muted">Loading…</p></div>
+        <p class="attribution">Shop data © Google Maps. Ranked by Google rating, adjusted for the number of ratings.</p>
+      </div>
+      <div class="panel">
+        <h4>Top 5 Online Vendors — Price-wise</h4>
+        <div id="prices"><p class="muted">Loading…</p></div>
+        <p class="attribution">Found via quick Google search. Prices change often: check the seller's page before you pay.</p>
+      </div>
+      <div class="panel">
+        <h4>Top 5 Online Vendors — Ratings-wise</h4>
+        <div id="online-ratings"><p class="muted">Loading…</p></div>
+        <p class="attribution">Ranked by star rating adjusted for review count (Bayesian average).</p>
+      </div>
+    </div>
+
+    <div class="actions" style="margin-top:16px">
+      <button class="back" data-go="1">← Back</button>
+    </div>
+  </section>
+</main>
+</div>
+
+<footer>
+  Data comes from Google Search / Places APIs (via Serper / Google Places / Gemini).<br>
+  <span id="app-version">Version 2.2 (Google Search: Top 5 Vendors)</span>
+</footer>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
