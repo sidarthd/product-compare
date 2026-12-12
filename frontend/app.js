@@ -48,11 +48,61 @@ async function loadCategories() {
   $("#city-select").innerHTML = `<option value="">All India</option>` + cities.map((c) => `<option>${esc(c)}</option>`).join("");
 }
 
-$("#category-select").onchange = () => { fillSubs($("#category-select"), $("#subcategory-select")); $("#find-btn").disabled = true; };
-$("#subcategory-select").onchange = () => { $("#find-btn").disabled = !$("#subcategory-select").value; };
+function resetSpecs() {
+  $("#spec-box").classList.add("hidden");
+  $("#spec-fields").innerHTML = "";
+  $("#brand-model").value = "";
+}
+
+let specLoadId = 0;
+async function loadSpecs(cat, sub) {
+  const my = ++specLoadId;
+  if (!cat || !sub) { resetSpecs(); return; }
+  $("#spec-fields").innerHTML = `<p class="muted">Loading product options…</p>`;
+  $("#spec-box").classList.remove("hidden");
+  try {
+    const d = await api(`/api/specs?category=${encodeURIComponent(cat)}&subcategory=${encodeURIComponent(sub)}`);
+    if (my !== specLoadId) return;
+    const entries = Object.entries(d.specs || {});
+    if (!entries.length) { $("#spec-fields").innerHTML = ""; return; }
+    $("#spec-fields").innerHTML = entries.map(([label, opts]) => `
+      <div class="spec-group">
+        <div class="spec-group-title">${esc(label)}</div>
+        <div class="spec-options">
+          ${opts.map((opt) => `
+            <label class="spec-chip">
+              <input type="checkbox" value="${esc(opt)}">
+              <span>${esc(opt)}</span>
+            </label>`).join("")}
+        </div>
+      </div>`).join("");
+  } catch (e) {
+    if (my !== specLoadId) return;
+    $("#spec-fields").innerHTML = `<p class="muted">Could not load specification options.</p>`;
+  }
+}
+
+$("#category-select").onchange = () => {
+  fillSubs($("#category-select"), $("#subcategory-select"));
+  resetSpecs();
+  $("#find-btn").disabled = true;
+};
+$("#subcategory-select").onchange = () => {
+  const cat = $("#category-select").value, sub = $("#subcategory-select").value;
+  $("#find-btn").disabled = !sub;
+  loadSpecs(cat, sub);
+};
+$("#clear-specs-btn").onclick = () => {
+  document.querySelectorAll("#spec-fields input[type=checkbox]").forEach((cb) => { cb.checked = false; });
+  $("#brand-model").value = "";
+};
 $("#find-btn").onclick = () => {
   const cat = $("#category-select").value, sub = $("#subcategory-select").value, city = $("#city-select").value;
-  loadVendors(cat, sub, city);
+  const checked = [...document.querySelectorAll("#spec-fields input[type=checkbox]:checked")].map((cb) => cb.value.trim());
+  const brand = ($("#brand-model").value || "").trim();
+  const parts = brand ? [brand, ...checked] : checked;
+  const specs = parts.join(" ");
+  loadVendors(cat, sub, city, parts, specs);
 };
 
 // ---------- step 2: top vendors (Google shops + online vendors price-wise & ratings-wise) ----------
@@ -74,10 +124,12 @@ function sourceBar(sources) {
       </span>`).join("");
 }
 
-async function loadVendors(cat, sub, city) {
+async function loadVendors(cat, sub, city, specParts = [], specs = "") {
   const my = ++vendorSearch;
-  const q = `category=${encodeURIComponent(cat)}&subcategory=${encodeURIComponent(sub)}` + (city ? `&city=${encodeURIComponent(city)}` : "");
-  $("#chosen-sub").textContent = sub;
+  const q = `category=${encodeURIComponent(cat)}&subcategory=${encodeURIComponent(sub)}`
+    + (city ? `&city=${encodeURIComponent(city)}` : "")
+    + (specs ? `&specs=${encodeURIComponent(specs)}` : "");
+  $("#chosen-sub").textContent = specParts.length ? `${sub} (${specParts.join(", ")})` : sub;
   $("#stores-where").textContent = city ? `in ${city}` : "in India";
   $("#stores").innerHTML = `<p class="muted">Searching Google Maps…</p>`;
   $("#prices").innerHTML = `<p class="muted">Searching Google for lowest prices…</p>`;

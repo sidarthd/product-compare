@@ -18,6 +18,7 @@ from . import review_ai, reviews_store, sources, vendor_prices
 from .catalogue import CATEGORIES, DEPARTMENT_OF
 from .models import Category, CompareRequest, NewReview, Product
 from .sources import google_places
+from .subcategory_specs import specs_for
 
 logging.basicConfig(level=logging.INFO)
 APP_VERSION = "2.2 (top 5 stores & online vendors)"
@@ -92,9 +93,21 @@ def cities():
     return {"cities": CITIES}
 
 
+@app.get("/api/specs")
+def subcategory_specs(category: str = Query(...), subcategory: str = Query(...)):
+    """Return tailored specification options for the chosen sub-category."""
+    cat = _category(category, subcategory)
+    fallback = CATEGORIES[cat.name].get("specs") if cat.name in CATEGORIES else None
+    return {
+        "category": cat.name,
+        "subcategory": subcategory,
+        "specs": specs_for(cat.name, subcategory, fallback),
+    }
+
+
 @app.get("/api/vendors/stores")
 async def vendor_stores(category: str = Query(...), subcategory: str = Query(...),
-                        city: str | None = Query(None)):
+                        city: str | None = Query(None), specs: str | None = Query(None)):
     """Top 5 shops by Google rating (Google Places API). Fictional DEMO shops without a key."""
     cat = _category(category, subcategory)
     query = f"{cat.name} store"
@@ -113,24 +126,30 @@ async def vendor_stores(category: str = Query(...), subcategory: str = Query(...
 
 @app.get("/api/vendors/prices")
 async def vendor_prices_(category: str = Query(...), subcategory: str = Query(...),
-                         city: str | None = Query(None)):
+                         city: str | None = Query(None), specs: str | None = Query(None)):
     """Top 5 online vendors (both price-wise and ratings-wise) via Google/web search."""
     cat = _category(category, subcategory)
-    return await vendor_prices.find_prices(subcategory, cat.name, city)
+    clean_specs = " ".join((specs or "").split())
+    product_query = f"{subcategory} {clean_specs}".strip() if clean_specs else subcategory
+    return await vendor_prices.find_prices(product_query, cat.name, city)
 
 
 @app.get("/api/vendors/top")
 async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
-                     city: str | None = Query(None)):
+                     city: str | None = Query(None), specs: str | None = Query(None)):
     """Unified endpoint returning top 5 physical stores (ratings-wise) and top 5 online vendors
     (both price-wise and ratings-wise) in parallel."""
+    clean_specs = " ".join((specs or "").split())
+    product_query = f"{subcategory} {clean_specs}".strip() if clean_specs else subcategory
     stores_res, prices_res = await asyncio.gather(
-        vendor_stores(category=category, subcategory=subcategory, city=city),
-        vendor_prices_(category=category, subcategory=subcategory, city=city),
+        vendor_stores(category=category, subcategory=subcategory, city=city, specs=clean_specs or None),
+        vendor_prices_(category=category, subcategory=subcategory, city=city, specs=clean_specs or None),
     )
     return {
         "category": category,
         "subcategory": subcategory,
+        "specs": clean_specs or None,
+        "product_query": product_query,
         "city": city,
         "stores_status": stores_res.get("status"),
         "stores_note": stores_res.get("note"),

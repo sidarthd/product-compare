@@ -32,6 +32,19 @@
         <select id="city-select"><option value="">All India</option></select>
       </label>
     </div>
+
+    <div id="spec-box" class="spec-box hidden">
+      <div class="spec-box-head">
+        <h3>Specify the exact product <small class="muted">(check one or more options; optional)</small></h3>
+        <button type="button" id="clear-specs-btn" class="link">Clear selections</button>
+      </div>
+      <div id="spec-fields" class="spec-fields"></div>
+      <label class="field spec-brand-field">
+        Brand / Model <small class="muted">(optional, e.g. Kent Grand Plus, LG 1.5 Ton)</small>
+        <input type="text" id="brand-model" placeholder="Any brand or specific model…">
+      </label>
+    </div>
+
     <button id="find-btn" disabled>Search</button>
   </section>
 

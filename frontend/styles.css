@@ -101,3 +101,16 @@ ol.vendor-list .price { font-size:16px; margin-left:6px; }
 .price.best { color:var(--ok); }
 .attribution { font-size:12px; color:var(--muted); margin:8px 0 0; }
 .small { font-size:12px; }
+/* ---- per-subcategory product specification checkboxes ---- */
+.spec-box { margin:12px 0 16px; padding:14px 16px; border:1px solid var(--line); border-radius:8px; background:#f9fbfd; }
+.spec-box-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px; }
+.spec-box-head h3 { margin:0; font-size:16px; }
+.spec-box-head h3 small { font-weight:400; font-size:13px; }
+.spec-fields { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; }
+.spec-group-title { font-weight:600; font-size:13px; color:var(--fg); margin-bottom:6px; }
+.spec-options { display:flex; flex-wrap:wrap; gap:6px; }
+.spec-chip { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid var(--line); border-radius:99px; background:#fff; font-size:13px; cursor:pointer; user-select:none; transition:border-color .15s, background .15s; }
+.spec-chip:hover { border-color:var(--accent); }
+.spec-chip input[type=checkbox] { width:14px; height:14px; margin:0; accent-color:var(--accent); cursor:pointer; }
+.spec-chip:has(input:checked) { border-color:var(--accent); background:#eaf3ff; color:var(--accent); font-weight:600; }
+.spec-brand-field { margin-top:14px; margin-bottom:0; max-width:420px; }
