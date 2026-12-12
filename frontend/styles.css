@@ -113,4 +113,6 @@ ol.vendor-list .price { font-size:16px; margin-left:6px; }
 .spec-chip:hover { border-color:var(--accent); }
 .spec-chip input[type=checkbox] { width:14px; height:14px; margin:0; accent-color:var(--accent); cursor:pointer; }
 .spec-chip:has(input:checked) { border-color:var(--accent); background:#eaf3ff; color:var(--accent); font-weight:600; }
-.spec-brand-field { margin-top:14px; margin-bottom:0; max-width:420px; }
+.spec-custom-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:14px; margin-top:14px; }
+.spec-brand-field { margin:0; }
+.spec-brand-field input[type=text] { min-width:0; width:100%; }

@@ -51,6 +51,7 @@ async function loadCategories() {
 function resetSpecs() {
   $("#spec-box").classList.add("hidden");
   $("#spec-fields").innerHTML = "";
+  $("#custom-product").value = "";
   $("#brand-model").value = "";
 }
 
@@ -94,13 +95,15 @@ $("#subcategory-select").onchange = () => {
 };
 $("#clear-specs-btn").onclick = () => {
   document.querySelectorAll("#spec-fields input[type=checkbox]").forEach((cb) => { cb.checked = false; });
+  $("#custom-product").value = "";
   $("#brand-model").value = "";
 };
 $("#find-btn").onclick = () => {
   const cat = $("#category-select").value, sub = $("#subcategory-select").value, city = $("#city-select").value;
   const checked = [...document.querySelectorAll("#spec-fields input[type=checkbox]:checked")].map((cb) => cb.value.trim());
+  const customProduct = ($("#custom-product").value || "").trim();
   const brand = ($("#brand-model").value || "").trim();
-  const parts = brand ? [brand, ...checked] : checked;
+  const parts = [customProduct, brand, ...checked].filter(Boolean);
   const specs = parts.join(" ");
   loadVendors(cat, sub, city, parts, specs);
 };

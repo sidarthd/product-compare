@@ -39,10 +39,16 @@
         <button type="button" id="clear-specs-btn" class="link">Clear selections</button>
       </div>
       <div id="spec-fields" class="spec-fields"></div>
-      <label class="field spec-brand-field">
-        Brand / Model <small class="muted">(optional, e.g. Kent Grand Plus, LG 1.5 Ton)</small>
-        <input type="text" id="brand-model" placeholder="Any brand or specific model…">
-      </label>
+      <div class="spec-custom-row">
+        <label class="field spec-brand-field">
+          Specific product <small class="muted">(if not listed in the checkboxes above)</small>
+          <input type="text" id="custom-product" placeholder="Name the specific product or feature you're looking for…">
+        </label>
+        <label class="field spec-brand-field">
+          Brand / Model <small class="muted">(optional, e.g. Kent Grand Plus, LG 1.5 Ton)</small>
+          <input type="text" id="brand-model" placeholder="Any brand or specific model…">
+        </label>
+      </div>
     </div>
 
     <button id="find-btn" disabled>Search</button>
