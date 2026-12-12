@@ -106,7 +106,7 @@ ol.vendor-list .price { font-size:16px; margin-left:6px; }
 .spec-box-head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px; }
 .spec-box-head h3 { margin:0; font-size:16px; }
 .spec-box-head h3 small { font-weight:400; font-size:13px; }
-.spec-fields { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:14px; }
+.spec-fields { display:flex; flex-direction:column; gap:14px; }
 .spec-group-title { font-weight:600; font-size:13px; color:var(--fg); margin-bottom:6px; }
 .spec-options { display:flex; flex-wrap:wrap; gap:6px; }
 .spec-chip { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid var(--line); border-radius:99px; background:#fff; font-size:13px; cursor:pointer; user-select:none; transition:border-color .15s, background .15s; }
