@@ -18,7 +18,7 @@ from . import review_ai, reviews_store, sources, vendor_prices
 from .catalogue import CATEGORIES, DEPARTMENT_OF
 from .models import Category, CompareRequest, NewReview, Product
 from .sources import google_places
-from .subcategory_specs import specs_for
+from .subcategory_specs import rules_for, specs_for
 
 logging.basicConfig(level=logging.INFO)
 APP_VERSION = "2.2 (top 5 stores & online vendors)"
@@ -95,13 +95,14 @@ def cities():
 
 @app.get("/api/specs")
 def subcategory_specs(category: str = Query(...), subcategory: str = Query(...)):
-    """Return tailored specification options for the chosen sub-category."""
+    """Return tailored specification options and cascading rules for the chosen sub-category."""
     cat = _category(category, subcategory)
     fallback = CATEGORIES[cat.name].get("specs") if cat.name in CATEGORIES else None
     return {
         "category": cat.name,
         "subcategory": subcategory,
         "specs": specs_for(cat.name, subcategory, fallback),
+        "rules": rules_for(subcategory),
     }
 
 
@@ -146,12 +147,33 @@ async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
         vendor_prices_(category=category, subcategory=subcategory, city=city, specs=clean_specs or None),
     )
     stores = stores_res.get("stores", [])
-    if any(not s.get("image") for s in stores):
-        fallback_img = await vendor_prices.google_image_url(product_query)
-        if fallback_img:
-            for s in stores:
-                if not s.get("image"):
-                    s["image"] = fallback_img
+    by_price = prices_res.get("top_by_price", prices_res.get("offers", []))
+    by_rating = prices_res.get("top_by_rating", [])
+
+    # Ensure no image URL is repeated across any of the three columns.
+    used_imgs: set[str] = set()
+    for o in list(by_price) + list(by_rating):
+        if isinstance(o.get("image"), str) and o["image"].startswith("https://"):
+            used_imgs.add(o["image"])
+    need_store_img = []
+    for s in stores:
+        img = s.get("image")
+        if isinstance(img, str) and img.startswith("https://") and img not in used_imgs:
+            used_imgs.add(img)
+        else:
+            s["image"] = None
+            need_store_img.append(s)
+    if need_store_img:
+        pool = await vendor_prices.google_image_urls(product_query, limit=20)
+        if len([u for u in pool if u not in used_imgs]) < len(need_store_img):
+            extra = await vendor_prices.google_image_urls(f"{subcategory} India", limit=20)
+            pool = pool + [u for u in extra if u not in pool]
+        for s in need_store_img:
+            picked = next((u for u in pool if u not in used_imgs), None)
+            if picked:
+                used_imgs.add(picked)
+                s["image"] = picked
+
     return {
         "category": category,
         "subcategory": subcategory,
@@ -166,8 +188,8 @@ async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
         "online_note": prices_res.get("note"),
         "online_searched": prices_res.get("searched", 0),
         "online_dropped": prices_res.get("dropped", 0),
-        "online_by_price": prices_res.get("top_by_price", prices_res.get("offers", [])),
-        "online_by_rating": prices_res.get("top_by_rating", []),
+        "online_by_price": by_price,
+        "online_by_rating": by_rating,
     }
 
 

@@ -684,6 +684,127 @@ CATEGORY_SUBCATEGORY_SPECS: dict[tuple[str, str], dict[str, list[str]]] = {
 }
 
 
+SPEC_DEPENDENCIES: dict[str, dict[str, dict[str, dict[str, list[str]]]]] = {
+    "Water purifiers": {
+        "Purification": {
+            "Gravity / Non-Electric": {
+                "Storage Capacity": ["10 Litres", "12 Litres", "15 Litres", "20 Litres+"],
+                "Mounting & Features": ["Countertop / Table-Top", "Detachable Storage Tank", "Food-Grade ABS Body"],
+            },
+            "Commercial 25–50 LPH RO": {
+                "Storage Capacity": ["15 Litres", "20 Litres+", "Tankless Direct-Flow"],
+                "Mounting & Features": ["Wall-Mounted", "Countertop / Table-Top", "304 Stainless Steel Tank", "1-Year Free Service"],
+            },
+            "Hot + Cold + Ambient RO": {
+                "Storage Capacity": ["5 Litres", "6 Litres", "7 Litres", "8 Litres", "10 Litres"],
+                "Mounting & Features": ["Countertop / Table-Top", "Wall-Mounted", "Digital TDS & Filter Alert", "304 Stainless Steel Tank"],
+            },
+        },
+    },
+    "Kitchen appliances": {
+        "Appliance": {
+            "Mixer Grinder (3/4 Jars)": {"Capacity / Power": ["500W Motor", "750W Heavy Duty", "1000W+ Commercial"]},
+            "Juicer Mixer Grinder": {"Capacity / Power": ["500W Motor", "750W Heavy Duty", "1000W+ Commercial"]},
+            "Cold Press Slow Juicer": {"Capacity / Power": ["500W Motor", "750W Heavy Duty"]},
+            "Solo / Grill Microwave": {"Capacity / Power": ["20–23 Litres", "28–32 Litres"]},
+            "Convection Microwave / OTG": {"Capacity / Power": ["20–23 Litres", "28–32 Litres", "40–60 Litres OTG"]},
+            "Digital Air Fryer": {"Capacity / Power": ["4–6 Litres Air Fryer", "1800W–2200W Induction"]},
+            "Induction Cooktop": {"Capacity / Power": ["1800W–2200W Induction"]},
+            "Auto-Clean Kitchen Chimney": {"Capacity / Power": ["1200–1500 m³/hr Suction", "60 cm / 90 cm Chimney"]},
+            "Built-In Gas Hob": {"Capacity / Power": ["60 cm / 90 cm Chimney"]},
+        },
+    },
+    "Vacuum cleaners": {
+        "Type": {
+            "Cordless Stick Vacuum": {"Capacity / Suction": ["0.4–0.6 L Dustbin", "0.8–1.2 L Dustbin", "15–25 kPa Stick Suction", "HEPA H13 Filtration"], "Power": ["12V–18V Cordless", "22V–29V Li-Ion Cordless", "40–60 min Runtime"]},
+            "2-in-1 Stick + Handheld": {"Capacity / Suction": ["0.4–0.6 L Dustbin", "0.8–1.2 L Dustbin", "15–25 kPa Stick Suction", "HEPA H13 Filtration"], "Power": ["12V–18V Cordless", "22V–29V Li-Ion Cordless", "40–60 min Runtime"]},
+            "Robotic Vacuum & Mop": {"Capacity / Suction": ["0.4–0.6 L Dustbin", "3000–5000 Pa Robotic", "6000+ Pa LiDAR Mapping", "HEPA H13 Filtration"], "Power": ["40–60 min Runtime", "Auto-Empty Docking Station"]},
+            "Wet & Dry Drum Vacuum": {"Capacity / Suction": ["8–10 L Wet & Dry", "15–20 L Wet & Dry", "21–30 L Heavy Duty", "HEPA H13 Filtration"], "Power": ["1000W–1200W", "1400W", "1600W", "1800W", "2000W", "2200W+"]},
+            "Handheld Car / Sofa Vacuum": {"Capacity / Suction": ["0.4–0.6 L Dustbin", "15–25 kPa Stick Suction"], "Power": ["12V–18V Cordless", "22V–29V Li-Ion Cordless"]},
+            "Canister / Bagless": {"Capacity / Suction": ["1.5–2.5 L Bagless", "HEPA H13 Filtration"], "Power": ["1000W–1200W", "1400W", "1600W", "1800W", "2000W"]},
+            "Bagged Canister": {"Capacity / Suction": ["1.5–2.5 L Bagless", "HEPA H13 Filtration"], "Power": ["1000W–1200W", "1400W", "1600W", "1800W"]},
+            "Industrial Heavy-Duty": {"Capacity / Suction": ["21–30 L Heavy Duty", "HEPA H13 Filtration"], "Power": ["1800W", "2000W", "2200W+"]},
+        },
+    },
+    "Geysers and heaters": {
+        "Type": {
+            "Vertical Storage Geyser": {"Capacity / Wattage": ["5–6 Litres", "10 Litres", "15 Litres", "25 Litres", "35–50 Litres", "2000W Geyser / Heater"], "Star Rating & Safety": ["3 Star", "4 Star", "5 Star", "8 Bar High-Rise Pressure", "Glass-Lined Inner Tank", "Copper Heating Element", "Auto Thermal Cut-off", "Shockproof ABS Outer Body", "Digital Temp Display"]},
+            "Horizontal Storage Geyser": {"Capacity / Wattage": ["10 Litres", "15 Litres", "25 Litres", "35–50 Litres", "2000W Geyser / Heater"], "Star Rating & Safety": ["3 Star", "4 Star", "5 Star", "8 Bar High-Rise Pressure", "Glass-Lined Inner Tank", "Copper Heating Element", "Auto Thermal Cut-off", "Shockproof ABS Outer Body"]},
+            "Instant Water Geyser": {"Capacity / Wattage": ["1 Litre Instant", "3 Litres Instant", "5–6 Litres", "3000W / 4500W Instant"], "Star Rating & Safety": ["8 Bar High-Rise Pressure", "Copper Heating Element", "Auto Thermal Cut-off", "Shockproof ABS Outer Body"]},
+            "Gas Water Geyser": {"Capacity / Wattage": ["5–6 Litres", "10 Litres"], "Star Rating & Safety": ["Copper Heating Element", "Auto Thermal Cut-off"]},
+            "Oil-Filled Radiator (OFR)": {"Capacity / Wattage": ["2000W Geyser / Heater", "9-Fin / 11-Fin / 13-Fin OFR"], "Star Rating & Safety": ["Auto Thermal Cut-off", "Tip-Over Safety Switch"]},
+            "PTC Ceramic Fan Heater": {"Capacity / Wattage": ["2000W Geyser / Heater"], "Star Rating & Safety": ["Auto Thermal Cut-off", "Shockproof ABS Outer Body", "Tip-Over Safety Switch"]},
+            "Quartz / Halogen Room Heater": {"Capacity / Wattage": ["2000W Geyser / Heater"], "Star Rating & Safety": ["Auto Thermal Cut-off", "Tip-Over Safety Switch"]},
+            "Carbon / Infrared Heater": {"Capacity / Wattage": ["2000W Geyser / Heater"], "Star Rating & Safety": ["Auto Thermal Cut-off", "Tip-Over Safety Switch"]},
+        },
+    },
+    "Air coolers and fans": {
+        "Type": {
+            "Desert Air Cooler": {"Capacity / Sweep": ["40–55 Litres", "60–75 Litres", "80–100+ Litres", "Honeycomb Cooling Pads", "Remote + Inverter Compatible"]},
+            "Personal / Room Cooler": {"Capacity / Sweep": ["12–20 Litres", "25–35 Litres", "40–55 Litres", "Honeycomb Cooling Pads", "Remote + Inverter Compatible"]},
+            "Tower Air Cooler": {"Capacity / Sweep": ["12–20 Litres", "25–35 Litres", "40–55 Litres", "Honeycomb Cooling Pads", "Remote + Inverter Compatible"]},
+            "Window Air Cooler": {"Capacity / Sweep": ["40–55 Litres", "60–75 Litres", "Honeycomb Cooling Pads"]},
+            "Commercial Tent Cooler": {"Capacity / Sweep": ["80–100+ Litres", "Honeycomb Cooling Pads"]},
+            "BLDC Ceiling Fan": {"Capacity / Sweep": ["900 mm (36-inch) Fan", "1200 mm (48-inch) Fan", "1400 mm (56-inch) Fan", "Remote + Inverter Compatible"]},
+            "Standard Induction Ceiling Fan": {"Capacity / Sweep": ["900 mm (36-inch) Fan", "1200 mm (48-inch) Fan", "1400 mm (56-inch) Fan"]},
+        },
+    },
+    "Printers and networking": {
+        "Device Type": {
+            "Color Ink Tank Printer": {"Function & Speed": ["Print Only", "All-in-One (Print/Scan/Copy)", "Auto Duplex + ADF", "A3 Wide Format", "Wireless + Mobile App Print", "20–35 PPM High Speed"]},
+            "Mono Laser Printer": {"Function & Speed": ["Print Only", "All-in-One (Print/Scan/Copy)", "Auto Duplex + ADF", "Wireless + Mobile App Print", "Ethernet LAN Port", "20–35 PPM High Speed"]},
+            "Color Laser Printer": {"Function & Speed": ["Print Only", "All-in-One (Print/Scan/Copy)", "Auto Duplex + ADF", "Wireless + Mobile App Print", "Ethernet LAN Port", "20–35 PPM High Speed"]},
+            "Inkjet Cartridge Printer": {"Function & Speed": ["Print Only", "All-in-One (Print/Scan/Copy)", "Wireless + Mobile App Print"]},
+            "Thermal Label Printer": {"Function & Speed": ["Print Only", "Wireless + Mobile App Print", "Ethernet LAN Port"]},
+            "Wi-Fi 5 Dual-Band Router": {"Function & Speed": ["Ethernet LAN Port", "1200–1800 Mbps"]},
+            "Wi-Fi 6 AX Router": {"Function & Speed": ["Ethernet LAN Port", "1200–1800 Mbps", "AX3000 (3000 Mbps)", "AX5400+ Gigabit"]},
+            "Wi-Fi 6E / 7 Tri-Band": {"Function & Speed": ["Ethernet LAN Port", "AX3000 (3000 Mbps)", "AX5400+ Gigabit"]},
+            "Mesh Wi-Fi 2/3-Pack": {"Function & Speed": ["Ethernet LAN Port", "1200–1800 Mbps", "AX3000 (3000 Mbps)", "AX5400+ Gigabit"]},
+            "4G/5G SIM Router & Extender": {"Function & Speed": ["Ethernet LAN Port", "1200–1800 Mbps", "AX3000 (3000 Mbps)"]},
+        },
+    },
+    "Laptops and desktops": {
+        "Type": {
+            "Gaming Laptop": {"Processor": ["Intel Core i5", "Intel Core i7", "Intel Core i9", "AMD Ryzen 5", "AMD Ryzen 7", "AMD Ryzen 9"], "Storage & Graphics": ["512 GB NVMe SSD", "1 TB NVMe SSD", "2 TB NVMe SSD", "NVIDIA RTX 3050 / 4050", "NVIDIA RTX 4060 / 4070", "NVIDIA RTX 4080 / 4090"]},
+            "Thin & Light Ultrabook": {"Processor": ["Intel Core i5", "Intel Core i7", "Intel Core Ultra 5 / 7", "AMD Ryzen 5", "AMD Ryzen 7", "Apple M2 / M3 / M4"], "Storage & Graphics": ["256 GB NVMe SSD", "512 GB NVMe SSD", "1 TB NVMe SSD", "Integrated Intel Iris / UHD", "AMD Radeon Integrated"]},
+            "Chromebook": {"Processor": ["Intel Core i3", "Intel Core i5", "AMD Ryzen 3"], "RAM": ["4 GB DDR4", "8 GB DDR4", "8 GB DDR5"], "Storage & Graphics": ["256 GB NVMe SSD", "Integrated Intel Iris / UHD"]},
+        },
+    },
+    "Power tools": {
+        "Tool": {
+            "Cordless Drill / Driver": {"Power": ["12V Cordless", "18V / 20V Brushless", "With Tool Kit Case"]},
+            "Hammer Impact Drill": {"Power": ["18V / 20V Brushless", "500W – 650W", "750W – 850W", "With Tool Kit Case"]},
+            "Angle Grinder (4-inch)": {"Power": ["18V / 20V Brushless", "750W – 850W", "900W – 1100W", "1200W – 1500W"]},
+            "High-Pressure Car Washer": {"Power": ["1200W – 1500W", "1600W – 2000W+", "100–130 Bar Pressure"]},
+            "Rotary Hammer (SDS)": {"Power": ["750W – 850W", "900W – 1100W", "1200W – 1500W", "With Tool Kit Case"]},
+        },
+    },
+    "Gym equipment": {
+        "Equipment": {
+            "Motorised Treadmill": {"Weight / Power": ["1.5 HP – 2.0 HP Motor", "2.5 HP – 3.5 HP Motor", "4.0 HP+ Commercial", "100 kg Max User Weight", "120–150 kg Max Weight", "Foldable Space-Saver"]},
+            "Manual Walking Pad": {"Weight / Power": ["1.5 HP – 2.0 HP Motor", "100 kg Max User Weight", "Foldable Space-Saver"]},
+            "Spin / Upright Exercise Bike": {"Weight / Power": ["6–8 kg Flywheel", "100 kg Max User Weight", "120–150 kg Max Weight"]},
+            "PVC / Rubber Dumbbell Set": {"Weight / Power": ["5–10 kg Pair", "15–20 kg Set", "30–50 kg Home Kit"]},
+            "Adjustable Cast Iron Dumbbells": {"Weight / Power": ["15–20 kg Set", "30–50 kg Home Kit"]},
+        },
+    },
+    "Medical devices": {
+        "Device": {
+            "Glucometer + Test Strips": {"Power & Features": ["25 / 50 / 100 Glucometer Strips", "Large Backlit LCD", "3–5 Year Warranty"]},
+            "Upper-Arm Digital BP Monitor": {"Power & Features": ["USB-C + AA Battery", "AC Power Adapter Included", "100-Reading Memory", "WHO Hypertension Indicator", "Large Backlit LCD", "Voice Announcement", "3–5 Year Warranty"]},
+            "Bluetooth Smart BP Monitor": {"Power & Features": ["USB-C + AA Battery", "Rechargeable Li-Ion", "100-Reading Memory", "WHO Hypertension Indicator", "Large Backlit LCD", "3–5 Year Warranty"]},
+            "Piston Compressor Nebulizer": {"Power & Features": ["AC Power Adapter Included", "Adult + Child Mask", "3–5 Year Warranty"]},
+            "Portable Mesh Nebulizer": {"Power & Features": ["USB-C + AA Battery", "Rechargeable Li-Ion", "Adult + Child Mask"]},
+        },
+    },
+}
+
+
+def rules_for(subcategory: str) -> dict[str, dict[str, dict[str, list[str]]]]:
+    """Return cascading option filter rules for a given sub-category, if any."""
+    return SPEC_DEPENDENCIES.get(subcategory, {})
+
+
 def specs_for(category_name: str, subcategory: str, fallback_specs: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """Return specification options for a given sub-category."""
     if (category_name, subcategory) in CATEGORY_SUBCATEGORY_SPECS:

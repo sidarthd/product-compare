@@ -42,7 +42,7 @@ GEMINI_FALLBACK_MODELS = [
 GEMINI_API_BASE = os.getenv("GEMINI_API_BASE", "https://generativelanguage.googleapis.com").rstrip("/")
 CACHE_SECONDS = 6 * 3600
 _cache: dict[str, tuple[float, dict]] = {}
-_img_cache: dict[str, tuple[float, str | None]] = {}
+_img_cache: dict[str, tuple[float, list[str]]] = {}
 _working_gemini_model: str | None = None
 
 
@@ -323,17 +323,18 @@ def demo_offers(subcategory: str, category: str, city: str | None, n: int = 5) -
     return _finalize(offers, "demo", 0, 0, n, note=note, status="demo")
 
 
-async def google_image_url(query: str) -> str | None:
-    """Return a product image URL from Google Images (via Serper or SerpApi), cached 6h."""
+async def google_image_urls(query: str, limit: int = 15) -> list[str]:
+    """Return a list of unique product image URLs from Google Images (cached 6h)."""
     q = " ".join((query or "").split())
     if not q:
-        return None
+        return []
     key = q.lower()
     hit = _img_cache.get(key)
     if hit and hit[0] > time.time():
-        return hit[1]
+        return list(hit[1])
 
-    img_url: str | None = None
+    urls: list[str] = []
+    seen: set[str] = set()
     serper_key = os.getenv("SERPER_API_KEY", "")
     serpapi_key = os.getenv("SERPAPI_API_KEY", "")
     try:
@@ -341,15 +342,15 @@ async def google_image_url(query: str) -> str | None:
             if serper_key:
                 r = await client.post(
                     "https://google.serper.dev/images",
-                    json={"q": q, "gl": "in", "hl": "en", "num": 5},
+                    json={"q": q, "gl": "in", "hl": "en", "num": max(10, limit)},
                     headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
                 )
                 if r.status_code == 200:
                     for it in r.json().get("images", []):
                         cand = it.get("thumbnailUrl") or it.get("imageUrl")
-                        if isinstance(cand, str) and cand.startswith("https://"):
-                            img_url = cand
-                            break
+                        if isinstance(cand, str) and cand.startswith("https://") and cand not in seen:
+                            seen.add(cand)
+                            urls.append(cand)
             elif serpapi_key:
                 r = await client.get(
                     "https://serpapi.com/search.json",
@@ -358,29 +359,41 @@ async def google_image_url(query: str) -> str | None:
                 if r.status_code == 200:
                     for it in r.json().get("images_results", []):
                         cand = it.get("thumbnail") or it.get("original")
-                        if isinstance(cand, str) and cand.startswith("https://"):
-                            img_url = cand
-                            break
+                        if isinstance(cand, str) and cand.startswith("https://") and cand not in seen:
+                            seen.add(cand)
+                            urls.append(cand)
     except Exception as e:
         log.debug("Google Images lookup failed for %r: %s", q, e)
 
-    _img_cache[key] = (time.time() + CACHE_SECONDS, img_url)
-    return img_url
+    _img_cache[key] = (time.time() + CACHE_SECONDS, urls)
+    return list(urls)
 
 
 async def _fill_missing_images(result: dict, fallback_query: str) -> None:
-    """Populate missing offer.image fields using Google Images."""
+    """Populate missing (or duplicate) offer.image fields with unique Google Images URLs."""
     offers = list(result.get("top_by_price") or []) + list(result.get("top_by_rating") or [])
-    missing = [o for o in offers if not (isinstance(o.get("image"), str) and o["image"].startswith("https://"))]
-    if not missing:
+    used: set[str] = set()
+    need_img: list[dict] = []
+    for o in offers:
+        img = o.get("image")
+        if isinstance(img, str) and img.startswith("https://") and img not in used:
+            used.add(img)
+        else:
+            o["image"] = None
+            need_img.append(o)
+    if not need_img:
         return
-    queries = list({(o.get("product") or fallback_query) for o in missing})
-    urls = await asyncio.gather(*(google_image_url(q) for q in queries))
-    by_q = dict(zip(queries, urls))
-    for o in missing:
+    queries = list({(o.get("product") or fallback_query) for o in need_img} | {fallback_query})
+    results = await asyncio.gather(*(google_image_urls(q, limit=15) for q in queries))
+    by_q = dict(zip(queries, results))
+    fallback_pool = by_q.get(fallback_query, [])
+    for o in need_img:
         q = o.get("product") or fallback_query
-        if by_q.get(q):
-            o["image"] = by_q[q]
+        pool = by_q.get(q, []) + fallback_pool
+        picked = next((u for u in pool if u not in used), None)
+        if picked:
+            used.add(picked)
+            o["image"] = picked
 
 
 async def find_prices(subcategory: str, category: str, city: str | None, n: int = 5) -> dict:

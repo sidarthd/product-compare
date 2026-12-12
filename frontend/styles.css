@@ -119,3 +119,5 @@ ol.vendor-list .price { font-size:16px; margin-left:6px; }
 .vendor-row { display:flex; gap:10px; align-items:flex-start; }
 .vendor-thumb { width:56px; height:56px; object-fit:contain; border-radius:6px; border:1px solid var(--line); background:#fff; flex-shrink:0; padding:2px; }
 .vendor-info { min-width:0; flex:1; }
+.spec-step-num { display:inline-block; padding:1px 7px; border-radius:99px; background:#e7ecf2; color:var(--accent); font-size:11px; font-weight:700; margin-right:6px; }
+.spec-group-title small { font-weight:400; font-size:12px; margin-left:4px; }

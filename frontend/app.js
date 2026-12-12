@@ -48,11 +48,72 @@ async function loadCategories() {
   $("#city-select").innerHTML = `<option value="">All India</option>` + cities.map((c) => `<option>${esc(c)}</option>`).join("");
 }
 
+let specState = { entries: [], rules: {} };
+
 function resetSpecs() {
+  specState = { entries: [], rules: {} };
   $("#spec-box").classList.add("hidden");
   $("#spec-fields").innerHTML = "";
   $("#custom-product").value = "";
   $("#brand-model").value = "";
+}
+
+function allowedOptionsFor(groupIdx) {
+  const [groupName, allOpts] = specState.entries[groupIdx];
+  let allowed = null;
+  for (let p = 0; p < groupIdx; p++) {
+    const parentName = specState.entries[p][0];
+    const parentRules = specState.rules[parentName];
+    if (!parentRules) continue;
+    const parentEl = document.querySelector(`.spec-group[data-idx="${p}"]`);
+    if (!parentEl || parentEl.classList.contains("hidden")) continue;
+    const checkedVals = [...parentEl.querySelectorAll("input[type=checkbox]:checked")].map((cb) => cb.value);
+    if (!checkedVals.length) continue;
+    let union = new Set();
+    let hasSpecificRule = false;
+    for (const val of checkedVals) {
+      const rule = parentRules[val]?.[groupName];
+      if (Array.isArray(rule) && rule.length) {
+        hasSpecificRule = true;
+        rule.forEach((o) => union.add(o));
+      } else {
+        allOpts.forEach((o) => union.add(o));
+      }
+    }
+    if (hasSpecificRule) {
+      allowed = allowed ? new Set([...allowed].filter((o) => union.has(o))) : union;
+    }
+  }
+  return allowed;
+}
+
+function updateCascadingSpecs() {
+  const total = specState.entries.length;
+  for (let i = 0; i < total; i++) {
+    const el = document.querySelector(`.spec-group[data-idx="${i}"]`);
+    if (!el) continue;
+    let visible = i === 0;
+    if (i > 0) {
+      const prevEl = document.querySelector(`.spec-group[data-idx="${i - 1}"]`);
+      const prevChecked = prevEl && !prevEl.classList.contains("hidden") &&
+        prevEl.querySelectorAll("input[type=checkbox]:checked").length > 0;
+      visible = Boolean(prevChecked);
+    }
+    el.classList.toggle("hidden", !visible);
+    if (!visible) {
+      el.querySelectorAll("input[type=checkbox]").forEach((cb) => { cb.checked = false; });
+      continue;
+    }
+    if (i > 0) {
+      const allowed = allowedOptionsFor(i);
+      el.querySelectorAll(".spec-chip").forEach((chip) => {
+        const cb = chip.querySelector("input[type=checkbox]");
+        const show = !allowed || allowed.has(cb.value);
+        chip.classList.toggle("hidden", !show);
+        if (!show) cb.checked = false;
+      });
+    }
+  }
 }
 
 let specLoadId = 0;
@@ -65,10 +126,15 @@ async function loadSpecs(cat, sub) {
     const d = await api(`/api/specs?category=${encodeURIComponent(cat)}&subcategory=${encodeURIComponent(sub)}`);
     if (my !== specLoadId) return;
     const entries = Object.entries(d.specs || {});
+    specState = { entries, rules: d.rules || {} };
     if (!entries.length) { $("#spec-fields").innerHTML = ""; return; }
-    $("#spec-fields").innerHTML = entries.map(([label, opts]) => `
-      <div class="spec-group">
-        <div class="spec-group-title">${esc(label)}</div>
+    const total = entries.length;
+    $("#spec-fields").innerHTML = entries.map(([label, opts], i) => `
+      <div class="spec-group${i > 0 ? " hidden" : ""}" data-idx="${i}">
+        <div class="spec-group-title">
+          <span class="spec-step-num">Step ${i + 1} of ${total}</span> ${esc(label)}
+          ${i < total - 1 ? `<small class="muted">(select at least one to show next options)</small>` : ""}
+        </div>
         <div class="spec-options">
           ${opts.map((opt) => `
             <label class="spec-chip">
@@ -77,6 +143,10 @@ async function loadSpecs(cat, sub) {
             </label>`).join("")}
         </div>
       </div>`).join("");
+    $("#spec-fields").onchange = (e) => {
+      if (e.target && e.target.matches("input[type=checkbox]")) updateCascadingSpecs();
+    };
+    updateCascadingSpecs();
   } catch (e) {
     if (my !== specLoadId) return;
     $("#spec-fields").innerHTML = `<p class="muted">Could not load specification options.</p>`;
@@ -97,10 +167,12 @@ $("#clear-specs-btn").onclick = () => {
   document.querySelectorAll("#spec-fields input[type=checkbox]").forEach((cb) => { cb.checked = false; });
   $("#custom-product").value = "";
   $("#brand-model").value = "";
+  updateCascadingSpecs();
 };
 $("#find-btn").onclick = () => {
   const cat = $("#category-select").value, sub = $("#subcategory-select").value, city = $("#city-select").value;
-  const checked = [...document.querySelectorAll("#spec-fields input[type=checkbox]:checked")].map((cb) => cb.value.trim());
+  const checked = [...document.querySelectorAll("#spec-fields .spec-group:not(.hidden) input[type=checkbox]:checked")]
+    .map((cb) => cb.value.trim());
   const customProduct = ($("#custom-product").value || "").trim();
   const brand = ($("#brand-model").value || "").trim();
   const parts = [customProduct, brand, ...checked].filter(Boolean);
