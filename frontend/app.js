@@ -159,27 +159,41 @@ async function loadVendors(cat, sub, city, specParts = [], specs = "") {
 function renderStores(d) {
   const note = d.note ? `<p class="${d.status === "error" ? "error" : "warn"}">${esc(d.note)}</p>` : "";
   if (!d.stores.length) { $("#stores").innerHTML = note + `<p class="muted">No shops found.</p>`; return; }
-  $("#stores").innerHTML = note + `<ol class="vendor-list">${d.stores.map((s) => `
-    <li><strong>${esc(s.name)}</strong>
-      ${s.rating != null ? `<span class="stars">${stars(s.rating)}</span>${s.rating}
-        <small class="muted">(${Number(s.rating_count).toLocaleString("en-IN")} ${s.demo ? "ratings, DEMO" : "Google ratings"})</small>` : `<small class="muted">no rating yet</small>`}
-      ${s.address ? `<br><small>${esc(s.address)}</small>` : ""}
-      ${s.phone ? `<br><small>📞 ${esc(s.phone)}</small>` : ""}
-      <br><small>${[safeUrl(s.maps_url) ? `<a href="${safeUrl(s.maps_url)}" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>` : "",
-                   safeUrl(s.website) ? `<a href="${safeUrl(s.website)}" target="_blank" rel="noopener noreferrer">Website ↗</a>` : ""].filter(Boolean).join(" · ")}</small>
-    </li>`).join("")}</ol>`;
+  $("#stores").innerHTML = note + `<ol class="vendor-list">${d.stores.map((s) => {
+    const img = safeUrl(s.image);
+    return `
+    <li><div class="vendor-row">
+      ${img ? `<img class="vendor-thumb" src="${img}" alt="${esc(s.name)}" loading="lazy" onerror="this.style.display='none'">` : ""}
+      <div class="vendor-info">
+        <strong>${esc(s.name)}</strong>
+        ${s.rating != null ? `<span class="stars">${stars(s.rating)}</span>${s.rating}
+          <small class="muted">(${Number(s.rating_count).toLocaleString("en-IN")} ${s.demo ? "ratings, DEMO" : "Google ratings"})</small>` : `<small class="muted">no rating yet</small>`}
+        ${s.address ? `<br><small>${esc(s.address)}</small>` : ""}
+        ${s.phone ? `<br><small>📞 ${esc(s.phone)}</small>` : ""}
+        <br><small>${[safeUrl(s.maps_url) ? `<a href="${safeUrl(s.maps_url)}" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>` : "",
+                     safeUrl(s.website) ? `<a href="${safeUrl(s.website)}" target="_blank" rel="noopener noreferrer">Website ↗</a>` : ""].filter(Boolean).join(" · ")}</small>
+      </div>
+    </div></li>`;
+  }).join("")}</ol>`;
 }
 
 function formatOfferList(list, mode) {
-  return `<ol class="vendor-list">${list.map((o, i) => `
-    <li><strong>${esc(o.seller)}</strong>
-      <span class="price ${mode === "price" && i === 0 ? "best" : ""}">${inr(o.price_inr)}</span>
-      ${o.rating != null ? `<br><span class="stars">${stars(o.rating)}</span><strong>${o.rating}</strong>
-        ${o.rating_count != null ? `<small class="muted">(${Number(o.rating_count).toLocaleString("en-IN")} ratings)</small>` : ""}` : `<br><small class="muted">no rating shown</small>`}
-      <br><small>${esc(o.product)}</small>
-      ${o.note ? `<br><small class="muted">${esc(o.note)}</small>` : ""}
-      <br><small>${safeUrl(o.url) ? `<a href="${safeUrl(o.url)}" target="_blank" rel="noopener noreferrer">View at ${esc(new URL(o.url).hostname.replace(/^www\./, ""))} ↗</a>` : ""}</small>
-    </li>`).join("")}</ol>`;
+  return `<ol class="vendor-list">${list.map((o, i) => {
+    const img = safeUrl(o.image);
+    return `
+    <li><div class="vendor-row">
+      ${img ? `<img class="vendor-thumb" src="${img}" alt="${esc(o.product)}" loading="lazy" onerror="this.style.display='none'">` : ""}
+      <div class="vendor-info">
+        <strong>${esc(o.seller)}</strong>
+        <span class="price ${mode === "price" && i === 0 ? "best" : ""}">${inr(o.price_inr)}</span>
+        ${o.rating != null ? `<br><span class="stars">${stars(o.rating)}</span><strong>${o.rating}</strong>
+          ${o.rating_count != null ? `<small class="muted">(${Number(o.rating_count).toLocaleString("en-IN")} ratings)</small>` : ""}` : `<br><small class="muted">no rating shown</small>`}
+        <br><small>${esc(o.product)}</small>
+        ${o.note ? `<br><small class="muted">${esc(o.note)}</small>` : ""}
+        <br><small>${safeUrl(o.url) ? `<a href="${safeUrl(o.url)}" target="_blank" rel="noopener noreferrer">View at ${esc(new URL(o.url).hostname.replace(/^www\./, ""))} ↗</a>` : ""}</small>
+      </div>
+    </div></li>`;
+  }).join("")}</ol>`;
 }
 
 function renderOnlineVendors(d) {

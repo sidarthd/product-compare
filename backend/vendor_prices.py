@@ -16,6 +16,7 @@ Results are cached in memory for 6 hours.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -41,6 +42,7 @@ GEMINI_FALLBACK_MODELS = [
 GEMINI_API_BASE = os.getenv("GEMINI_API_BASE", "https://generativelanguage.googleapis.com").rstrip("/")
 CACHE_SECONDS = 6 * 3600
 _cache: dict[str, tuple[float, dict]] = {}
+_img_cache: dict[str, tuple[float, str | None]] = {}
 _working_gemini_model: str | None = None
 
 
@@ -49,6 +51,7 @@ class Offer(BaseModel):
     product: str = Field(description="Exact product name as listed")
     price_inr: float = Field(description="Price in rupees, as shown on the page")
     url: str = Field(description="Page URL where this price was seen, copied exactly")
+    image: str | None = Field(default=None, description="Product image URL from vendor or Google Images")
     rating: float | None = Field(default=None, description="Seller or product rating out of 5, if shown")
     rating_count: int | None = Field(default=None, description="Number of ratings/reviews, if shown")
     score: float = Field(default=0.0, description="Bayesian rating score used for ranking")
@@ -320,6 +323,66 @@ def demo_offers(subcategory: str, category: str, city: str | None, n: int = 5) -
     return _finalize(offers, "demo", 0, 0, n, note=note, status="demo")
 
 
+async def google_image_url(query: str) -> str | None:
+    """Return a product image URL from Google Images (via Serper or SerpApi), cached 6h."""
+    q = " ".join((query or "").split())
+    if not q:
+        return None
+    key = q.lower()
+    hit = _img_cache.get(key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+
+    img_url: str | None = None
+    serper_key = os.getenv("SERPER_API_KEY", "")
+    serpapi_key = os.getenv("SERPAPI_API_KEY", "")
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            if serper_key:
+                r = await client.post(
+                    "https://google.serper.dev/images",
+                    json={"q": q, "gl": "in", "hl": "en", "num": 5},
+                    headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                )
+                if r.status_code == 200:
+                    for it in r.json().get("images", []):
+                        cand = it.get("thumbnailUrl") or it.get("imageUrl")
+                        if isinstance(cand, str) and cand.startswith("https://"):
+                            img_url = cand
+                            break
+            elif serpapi_key:
+                r = await client.get(
+                    "https://serpapi.com/search.json",
+                    params={"engine": "google_images", "q": q, "gl": "in", "hl": "en", "api_key": serpapi_key},
+                )
+                if r.status_code == 200:
+                    for it in r.json().get("images_results", []):
+                        cand = it.get("thumbnail") or it.get("original")
+                        if isinstance(cand, str) and cand.startswith("https://"):
+                            img_url = cand
+                            break
+    except Exception as e:
+        log.debug("Google Images lookup failed for %r: %s", q, e)
+
+    _img_cache[key] = (time.time() + CACHE_SECONDS, img_url)
+    return img_url
+
+
+async def _fill_missing_images(result: dict, fallback_query: str) -> None:
+    """Populate missing offer.image fields using Google Images."""
+    offers = list(result.get("top_by_price") or []) + list(result.get("top_by_rating") or [])
+    missing = [o for o in offers if not (isinstance(o.get("image"), str) and o["image"].startswith("https://"))]
+    if not missing:
+        return
+    queries = list({(o.get("product") or fallback_query) for o in missing})
+    urls = await asyncio.gather(*(google_image_url(q) for q in queries))
+    by_q = dict(zip(queries, urls))
+    for o in missing:
+        q = o.get("product") or fallback_query
+        if by_q.get(q):
+            o["image"] = by_q[q]
+
+
 async def find_prices(subcategory: str, category: str, city: str | None, n: int = 5) -> dict:
     key = f"{category}|{subcategory}|{city or ''}|{n}".lower()
     hit = _cache.get(key)
@@ -337,6 +400,7 @@ async def find_prices(subcategory: str, category: str, city: str | None, n: int 
             result = await _search_serper(subcategory, category, city, n)
         else:
             result = await _search_serpapi(subcategory, category, city, n)
+        await _fill_missing_images(result, subcategory)
         _cache[key] = (time.time() + CACHE_SECONDS, result)
         return result
     except httpx.RequestError:

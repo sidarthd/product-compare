@@ -145,6 +145,13 @@ async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
         vendor_stores(category=category, subcategory=subcategory, city=city, specs=clean_specs or None),
         vendor_prices_(category=category, subcategory=subcategory, city=city, specs=clean_specs or None),
     )
+    stores = stores_res.get("stores", [])
+    if any(not s.get("image") for s in stores):
+        fallback_img = await vendor_prices.google_image_url(product_query)
+        if fallback_img:
+            for s in stores:
+                if not s.get("image"):
+                    s["image"] = fallback_img
     return {
         "category": category,
         "subcategory": subcategory,
@@ -153,7 +160,7 @@ async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
         "city": city,
         "stores_status": stores_res.get("status"),
         "stores_note": stores_res.get("note"),
-        "stores": stores_res.get("stores", []),
+        "stores": stores,
         "online_status": prices_res.get("status"),
         "online_provider": prices_res.get("provider"),
         "online_note": prices_res.get("note"),

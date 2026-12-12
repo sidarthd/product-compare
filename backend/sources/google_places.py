@@ -46,6 +46,7 @@ class Store(BaseModel):
     phone: str | None = None
     website: str | None = None
     maps_url: str | None = None
+    image: str | None = None
     score: float = 0  # rating adjusted for number of ratings, used for ranking
     demo: bool = False
 
@@ -84,6 +85,7 @@ async def _serper_places(text: str) -> list[Store]:
         count = int(p.get("ratingCount") or 0)
         cid = p.get("cid")
         maps_url = f"https://www.google.com/maps?cid={cid}" if cid else None
+        img = p.get("thumbnailUrl") or p.get("imageUrl")
         stores.append(Store(
             place_id=str(cid or p.get("position") or ""),
             name=p.get("title") or "Unnamed shop",
@@ -93,6 +95,7 @@ async def _serper_places(text: str) -> list[Store]:
             phone=p.get("phoneNumber"),
             website=p.get("website"),
             maps_url=maps_url,
+            image=img if isinstance(img, str) and img.startswith("https://") else None,
             score=_score(float(rating) if rating is not None else None, count),
         ))
     stores.sort(key=lambda s: s.score, reverse=True)
