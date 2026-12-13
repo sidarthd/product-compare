@@ -373,15 +373,31 @@ async def google_image_urls(query: str, limit: int = 15) -> list[str]:
     return list(urls)
 
 
-def _dedupe_offer_images(result: dict) -> None:
-    """Ensure no offer image URL is repeated across top_by_price and top_by_rating (0 API calls)."""
+async def _fill_missing_images(result: dict, fallback_query: str) -> None:
+    """Use vendor images first; fill any missing or duplicate offer images with unique Google Images URLs."""
+    offers = list(result.get("top_by_price") or []) + list(result.get("top_by_rating") or [])
     used: set[str] = set()
-    for o in list(result.get("top_by_price") or []) + list(result.get("top_by_rating") or []):
+    need_img: list[dict] = []
+    for o in offers:
         img = o.get("image")
         if isinstance(img, str) and img.startswith("https://") and img not in used:
             used.add(img)
         else:
             o["image"] = None
+            need_img.append(o)
+    if not need_img:
+        return
+    queries = list({(o.get("product") or fallback_query) for o in need_img} | {fallback_query})
+    results = await asyncio.gather(*(google_image_urls(q, limit=15) for q in queries))
+    by_q = dict(zip(queries, results))
+    fallback_pool = by_q.get(fallback_query, [])
+    for o in need_img:
+        q = o.get("product") or fallback_query
+        pool = by_q.get(q, []) + fallback_pool
+        picked = next((u for u in pool if u not in used), None)
+        if picked:
+            used.add(picked)
+            o["image"] = picked
 
 
 async def find_prices(subcategory: str, category: str, city: str | None, n: int = 5) -> dict:
@@ -401,7 +417,7 @@ async def find_prices(subcategory: str, category: str, city: str | None, n: int 
             result = await _search_serper(subcategory, category, city, n)
         else:
             result = await _search_serpapi(subcategory, category, city, n)
-        _dedupe_offer_images(result)
+        await _fill_missing_images(result, subcategory)
         _cache[key] = (time.time() + CACHE_SECONDS, result)
         return result
     except httpx.RequestError:
