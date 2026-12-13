@@ -145,6 +145,25 @@ async def _fetch_website_reviews(offer: Offer, fallback_query: str) -> list[dict
                             "date": it.get("date"),
                             "source": domain,
                         })
+                if len(reviews) < 2:
+                    fb_q = f'"{offer.seller}" {short_prod} reviews India -site:trustpilot.com -site:mouthshut.com'.strip()
+                    r2 = await client.post(
+                        "https://google.serper.dev/search",
+                        json={"q": fb_q, "gl": "in", "hl": "en", "num": 5},
+                        headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                    )
+                    if r2.status_code == 200:
+                        for it in r2.json().get("organic", []):
+                            snip = (it.get("snippet") or "").strip()
+                            if len(snip) < 15:
+                                continue
+                            reviews.append({
+                                "author": f"{offer.seller} reviewer",
+                                "rating": it.get("rating"),
+                                "text": snip,
+                                "date": it.get("date"),
+                                "source": _domain(it.get("link") or "") or domain,
+                            })
             elif serpapi_key and domain:
                 q = f"site:{domain} {short_prod} reviews".strip()
                 r = await client.get(
