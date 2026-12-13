@@ -367,6 +367,14 @@ ol.vendor-list .price { font-size: 16px; margin-left: 6px; }
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
 }
 .vendor-info { min-width: 0; flex: 1; }
+.rev-summary { font-size: 12px; color: var(--fg); margin: 4px 0 3px; line-height: 1.4; }
+.rev-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0 4px; }
+.rev-tag { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 99px; }
+.rev-tag.pro { background: #dcfce7; color: var(--ok); }
+.rev-tag.con { background: #fef3c7; color: var(--warn); }
+.vendor-info details.reviews { margin-top: 4px; padding-top: 4px; }
+.vendor-info details.reviews summary { font-size: 12px; }
+.vendor-info ul.review-list li { padding: 5px 0; font-size: 12px; }
 .spec-step-num {
   display: inline-block;
   padding: 2px 8px;

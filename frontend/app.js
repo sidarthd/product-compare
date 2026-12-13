@@ -228,6 +228,29 @@ async function loadVendors(cat, sub, city, specParts = [], specs = "") {
   });
 }
 
+function renderReviewBlock(item) {
+  const summary = item.review_summary ? `<div class="rev-summary">${esc(item.review_summary)}</div>` : "";
+  const pros = (item.review_pros || []).map((p) => `<span class="rev-tag pro">+ ${esc(p)}</span>`).join("");
+  const cons = (item.review_cons || []).map((c) => `<span class="rev-tag con">⚠ ${esc(c)}</span>`).join("");
+  const tags = (pros || cons) ? `<div class="rev-tags">${pros}${cons}</div>` : "";
+  const revs = item.reviews || [];
+  const details = revs.length ? `
+    <details class="reviews">
+      <summary>Read &amp; compare ${revs.length} review${revs.length > 1 ? "s" : ""}</summary>
+      <ul class="review-list">
+        ${revs.map((rv) => `
+          <li>
+            ${rv.rating != null ? `<span class="stars">${stars(rv.rating)}</span>` : ""}
+            <strong>${esc(rv.author || "Customer")}</strong>
+            ${rv.source ? `<small class="muted">· ${esc(rv.source)}</small>` : ""}
+            ${rv.date ? `<small class="muted">· ${esc(rv.date)}</small>` : ""}
+            <br><small>${esc(rv.text)}</small>
+          </li>`).join("")}
+      </ul>
+    </details>` : "";
+  return summary + tags + details;
+}
+
 function renderStores(d) {
   const note = d.note ? `<p class="${d.status === "error" ? "error" : "warn"}">${esc(d.note)}</p>` : "";
   if (!d.stores.length) { $("#stores").innerHTML = note + `<p class="muted">No shops found.</p>`; return; }
@@ -242,7 +265,8 @@ function renderStores(d) {
           <small class="muted">(${Number(s.rating_count).toLocaleString("en-IN")} ${s.demo ? "ratings, DEMO" : "Google ratings"})</small>` : `<small class="muted">no rating yet</small>`}
         ${s.address ? `<br><small>${esc(s.address)}</small>` : ""}
         ${s.phone ? `<br><small>📞 ${esc(s.phone)}</small>` : ""}
-        <br><small>${[safeUrl(s.maps_url) ? `<a href="${safeUrl(s.maps_url)}" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>` : "",
+        ${renderReviewBlock(s)}
+        <small>${[safeUrl(s.maps_url) ? `<a href="${safeUrl(s.maps_url)}" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>` : "",
                      safeUrl(s.website) ? `<a href="${safeUrl(s.website)}" target="_blank" rel="noopener noreferrer">Website ↗</a>` : ""].filter(Boolean).join(" · ")}</small>
       </div>
     </div></li>`;
@@ -262,7 +286,8 @@ function formatOfferList(list, mode) {
           ${o.rating_count != null ? `<small class="muted">(${Number(o.rating_count).toLocaleString("en-IN")} ratings)</small>` : ""}` : `<br><small class="muted">no rating shown</small>`}
         <br><small>${esc(o.product)}</small>
         ${o.note ? `<br><small class="muted">${esc(o.note)}</small>` : ""}
-        <br><small>${safeUrl(o.url) ? `<a href="${safeUrl(o.url)}" target="_blank" rel="noopener noreferrer">View at ${esc(new URL(o.url).hostname.replace(/^www\./, ""))} ↗</a>` : ""}</small>
+        ${renderReviewBlock(o)}
+        <small>${safeUrl(o.url) ? `<a href="${safeUrl(o.url)}" target="_blank" rel="noopener noreferrer">View at ${esc(new URL(o.url).hostname.replace(/^www\./, ""))} ↗</a>` : ""}</small>
       </div>
     </div></li>`;
   }).join("")}</ol>`;

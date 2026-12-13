@@ -29,6 +29,8 @@ from urllib.parse import quote_plus, urlparse
 import httpx
 from pydantic import BaseModel, Field
 
+from .review_analyzer import analyze_reviews, bayesian_score
+
 log = logging.getLogger(__name__)
 
 GEMINI_MODEL = os.getenv("GEMINI_SEARCH_MODEL", os.getenv("GEMINI_MODEL", "gemini-3.8-flash"))
@@ -43,6 +45,7 @@ GEMINI_API_BASE = os.getenv("GEMINI_API_BASE", "https://generativelanguage.googl
 CACHE_SECONDS = 6 * 3600
 _cache: dict[str, tuple[float, dict]] = {}
 _img_cache: dict[str, tuple[float, list[str]]] = {}
+_site_review_cache: dict[str, tuple[float, list[dict]]] = {}
 _working_gemini_model: str | None = None
 
 
@@ -54,7 +57,14 @@ class Offer(BaseModel):
     image: str | None = Field(default=None, description="Product image URL from vendor or Google Images")
     rating: float | None = Field(default=None, description="Seller or product rating out of 5, if shown")
     rating_count: int | None = Field(default=None, description="Number of ratings/reviews, if shown")
-    score: float = Field(default=0.0, description="Bayesian rating score used for ranking")
+    score: float = Field(default=0.0, description="Combined rating + review sentiment score used for ranking")
+    review_sentiment: float | None = Field(default=None, description="Review text sentiment score (1-5)")
+    review_summary: str | None = Field(default=None, description="Concise summary of website reviews")
+    review_pros: list[str] = Field(default_factory=list, description="Positive themes from website reviews")
+    review_cons: list[str] = Field(default_factory=list, description="Watch-outs from website reviews")
+    reviews: list[dict] = Field(default_factory=list, description="Top review snippets from the website")
+    reviews_analyzed: int = Field(default=0, description="Number of website review snippets compared")
+    review_highlights: list[str] = Field(default_factory=list, exclude=True)
     note: str | None = Field(default=None, description="e.g. 'out of stock', 'price from search snippet'")
     demo: bool = False
 
@@ -76,10 +86,7 @@ def _domain(url: str) -> str:
 
 def _rating_score(rating: float | None, count: int | None, prior: float = 3.8, weight: int = 25) -> float:
     """Bayesian average so a 5.0 from 2 reviews ranks below a 4.6 from 2,000 reviews."""
-    if rating is None or rating <= 0:
-        return 0.0
-    c = max(0, int(count or 0))
-    return round((prior * weight + rating * c) / (weight + c), 3)
+    return bayesian_score(rating, count, prior=prior, weight=weight)
 
 
 def _parse_inr(val) -> float | None:
@@ -95,8 +102,87 @@ def _parse_inr(val) -> float | None:
         return None
 
 
-def _finalize(raw_offers: list[Offer], provider: str, searched: int, dropped: int,
-              n: int, note: str | None = None, status: str = "ok") -> dict:
+def _short_product_terms(text: str, max_words: int = 5) -> str:
+    words = [w for w in re.split(r"\s+", text or "") if len(w) > 1 and w.isalnum()]
+    return " ".join(words[:max_words])
+
+
+async def _fetch_website_reviews(offer: Offer, fallback_query: str) -> list[dict]:
+    """Fetch customer reviews for an online offer from its respective website via Google Search."""
+    if offer.review_highlights:
+        return [
+            {"author": f"{offer.seller} reviewer", "rating": offer.rating, "text": h, "source": _domain(offer.url)}
+            for h in offer.review_highlights if isinstance(h, str) and len(h.strip()) >= 12
+        ]
+    domain = _domain(offer.url)
+    short_prod = _short_product_terms(offer.product) or _short_product_terms(fallback_query)
+    cache_key = f"{domain}|{short_prod}".lower()
+    hit = _site_review_cache.get(cache_key)
+    if hit and hit[0] > time.time():
+        return list(hit[1])
+
+    reviews: list[dict] = []
+    serper_key = os.getenv("SERPER_API_KEY", "")
+    serpapi_key = os.getenv("SERPAPI_API_KEY", "")
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            if serper_key and domain:
+                q = f"site:{domain} {short_prod} reviews".strip()
+                r = await client.post(
+                    "https://google.serper.dev/search",
+                    json={"q": q, "gl": "in", "hl": "en", "num": 6},
+                    headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                )
+                if r.status_code == 200:
+                    for it in r.json().get("organic", []):
+                        snip = (it.get("snippet") or "").strip()
+                        if len(snip) < 15:
+                            continue
+                        reviews.append({
+                            "author": f"{offer.seller} customer",
+                            "rating": it.get("rating"),
+                            "text": snip,
+                            "date": it.get("date"),
+                            "source": domain,
+                        })
+            elif serpapi_key and domain:
+                q = f"site:{domain} {short_prod} reviews".strip()
+                r = await client.get(
+                    "https://serpapi.com/search.json",
+                    params={"engine": "google", "q": q, "gl": "in", "hl": "en", "num": 6, "api_key": serpapi_key},
+                )
+                if r.status_code == 200:
+                    for it in r.json().get("organic_results", []):
+                        snip = (it.get("snippet") or "").strip()
+                        if len(snip) < 15:
+                            continue
+                        rich = (it.get("rich_snippet") or {}).get("top", {}).get("detected_extensions", {})
+                        reviews.append({
+                            "author": f"{offer.seller} customer",
+                            "rating": rich.get("rating"),
+                            "text": snip,
+                            "source": domain,
+                        })
+    except Exception as e:
+        log.debug("Website review lookup failed for %s: %s", domain, e)
+
+    _site_review_cache[cache_key] = (time.time() + CACHE_SECONDS, reviews)
+    return reviews
+
+
+def _apply_offer_review_analysis(offer: Offer, raw_reviews: list[dict]) -> None:
+    analysis = analyze_reviews(raw_reviews, overall_rating=offer.rating, rating_count=offer.rating_count)
+    offer.score = analysis["review_score"]
+    offer.review_sentiment = analysis["review_sentiment"]
+    offer.review_summary = analysis["review_summary"]
+    offer.review_pros = analysis["review_pros"]
+    offer.review_cons = analysis["review_cons"]
+    offer.reviews = analysis["reviews"]
+    offer.reviews_analyzed = analysis["reviews_analyzed"]
+
+
+async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched: int, dropped: int,
+                               n: int, fallback_query: str = "", note: str | None = None, status: str = "ok") -> dict:
     deduped: list[Offer] = []
     seen: set[tuple[str, int]] = set()
     for o in raw_offers:
@@ -111,7 +197,25 @@ def _finalize(raw_offers: list[Offer], provider: str, searched: int, dropped: in
         o.score = _rating_score(o.rating, o.rating_count)
         deduped.append(o)
 
-    by_price = sorted(deduped, key=lambda o: o.price_inr)[:n]
+    cand_price = sorted(deduped, key=lambda o: o.price_inr)[: n + 2]
+    cand_rating = sorted(
+        deduped,
+        key=lambda o: (o.score, o.rating or 0.0, o.rating_count or 0, -o.price_inr),
+        reverse=True,
+    )[: n + 2]
+    candidates: list[Offer] = []
+    seen_ids: set[int] = set()
+    for o in cand_price + cand_rating:
+        if id(o) not in seen_ids:
+            seen_ids.add(id(o))
+            candidates.append(o)
+
+    if status == "ok" and candidates:
+        rev_lists = await asyncio.gather(*(_fetch_website_reviews(o, fallback_query) for o in candidates))
+        for o, raw_revs in zip(candidates, rev_lists):
+            _apply_offer_review_analysis(o, raw_revs)
+
+    by_price = sorted(deduped, key=lambda o: (o.price_inr, -o.score))[:n]
     by_rating = sorted(
         deduped,
         key=lambda o: (o.score, o.rating or 0.0, o.rating_count or 0, -o.price_inr),
@@ -142,13 +246,15 @@ async def _search_gemini(subcategory: str, category: str, city: str | None, n: i
     api_key = os.getenv("GEMINI_API_KEY", "")
     loc_hint = f" (prefer sellers delivering to {city})" if city else ""
     prompt = (
-        f"Do a Google search for current online prices and seller/product ratings in India for: "
+        f"Do a Google search for current online prices, seller/product ratings, and actual customer reviews "
+        f"on the respective seller websites in India for: "
         f"{subcategory} (category: {category}){loc_hint}.\n"
         f"Return ONLY a JSON object with an 'offers' array of up to 10 listings from Indian online sellers "
-        f"(e.g. Amazon.in, Flipkart, Croma, Reliance Digital, Vijay Sales, Tata CLiQ, brand stores). "
+        f"(e.g. Flipkart, Croma, Reliance Digital, Vijay Sales, Tata CLiQ, brand stores). "
         f"Each item must have: seller (string), product (string), price_inr (number), "
-        f"rating (number 1-5 or null), rating_count (integer or null), url (exact https URL from search results), "
-        f"note (string or null)."
+        f"rating (number 1-5 or null), rating_count (integer or null), "
+        f"review_highlights (array of 1-3 short customer review findings from that seller website), "
+        f"url (exact https URL from search results), note (string or null)."
     )
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -212,7 +318,7 @@ async def _search_gemini(subcategory: str, category: str, city: str | None, n: i
             dropped += 1
             continue
         offers.append(o)
-    return _finalize(offers, "gemini_google_search", len(found_urls), dropped, n)
+    return await _enrich_and_finalize(offers, "gemini_google_search", len(found_urls), dropped, n, subcategory)
 
 
 async def _search_serper(subcategory: str, category: str, city: str | None, n: int) -> dict:
@@ -249,7 +355,7 @@ async def _search_serper(subcategory: str, category: str, city: str | None, n: i
             rating_count=int(count) if count is not None else None,
             note=it.get("delivery") or None,
         ))
-    return _finalize(offers, "serper", len(items), 0, n)
+    return await _enrich_and_finalize(offers, "serper", len(items), 0, n, subcategory)
 
 
 async def _search_serpapi(subcategory: str, category: str, city: str | None, n: int) -> dict:
@@ -287,7 +393,7 @@ async def _search_serpapi(subcategory: str, category: str, city: str | None, n: 
             rating_count=int(count) if count is not None else None,
             note=it.get("delivery") or None,
         ))
-    return _finalize(offers, "serpapi", len(items), 0, n)
+    return await _enrich_and_finalize(offers, "serpapi", len(items), 0, n, subcategory)
 
 
 def demo_offers(subcategory: str, category: str, city: str | None, n: int = 5) -> dict:
@@ -304,27 +410,48 @@ def demo_offers(subcategory: str, category: str, city: str | None, n: int = 5) -
         ("Tata CLiQ", f"https://www.tatacliq.com/search/?searchCategory=all&text={q}"),
         ("JioMart", f"https://www.jiomart.com/search/{q}"),
     ]
+    sample_revs = [
+        ("Genuine original product, well packed and fast delivery.", 5),
+        ("Good quality and value for money, smooth installation.", 4),
+        ("Product works great though delivery took an extra day.", 4),
+    ]
     base_price = rng.choice([2499, 4999, 9999, 15999, 24999, 39999, 54999])
     offers: list[Offer] = []
     for seller, url in sellers:
         price = round(base_price * rng.uniform(0.88, 1.15) / 10) * 10 - 1
         rating = round(rng.uniform(3.7, 4.8), 1)
         count = rng.randint(45, 4200)
-        offers.append(Offer(
+        o = Offer(
             seller=f"{seller} (DEMO)",
             product=f"{subcategory} — Sample Listing",
             price_inr=float(price),
             url=url,
             rating=rating,
             rating_count=count,
-            note="Fictional DEMO price & rating",
+            note="Fictional DEMO price, rating & reviews",
             demo=True,
-        ))
+        )
+        _apply_offer_review_analysis(
+            o,
+            [{"author": "Demo Buyer", "rating": r, "text": t, "source": _domain(url)} for t, r in sample_revs],
+        )
+        offers.append(o)
     note = (
         "No live Google search key configured (set GEMINI_API_KEY, SERPER_API_KEY, or "
         "SERPAPI_API_KEY for live Google search). Showing fictional DEMO online vendors."
     )
-    return _finalize(offers, "demo", 0, 0, n, note=note, status="demo")
+    by_price = sorted(offers, key=lambda o: (o.price_inr, -o.score))[:n]
+    by_rating = sorted(offers, key=lambda o: (o.score, o.rating or 0.0, o.rating_count or 0, -o.price_inr), reverse=True)[:n]
+    return {
+        "status": "demo",
+        "provider": "demo",
+        "searched": 0,
+        "dropped": 0,
+        "note": note,
+        "offers": [o.model_dump() for o in by_price],
+        "top_by_price": [o.model_dump() for o in by_price],
+        "top_by_rating": [o.model_dump() for o in by_rating],
+    }
 
 
 async def google_image_urls(query: str, limit: int = 15) -> list[str]:
