@@ -238,11 +238,13 @@ async def _search_serper(subcategory: str, category: str, city: str | None, n: i
             continue
         rating = it.get("rating")
         count = it.get("ratingCount")
+        img = it.get("imageUrl") or it.get("thumbnailUrl")
         offers.append(Offer(
             seller=it.get("source") or _domain(link) or "Online Seller",
             product=it.get("title") or subcategory,
             price_inr=price,
             url=link,
+            image=img if isinstance(img, str) and img.startswith("https://") else None,
             rating=float(rating) if rating is not None else None,
             rating_count=int(count) if count is not None else None,
             note=it.get("delivery") or None,
@@ -274,11 +276,13 @@ async def _search_serpapi(subcategory: str, category: str, city: str | None, n: 
             continue
         rating = it.get("rating")
         count = it.get("reviews")
+        img = it.get("thumbnail") or it.get("image")
         offers.append(Offer(
             seller=it.get("source") or _domain(link) or "Online Seller",
             product=it.get("title") or subcategory,
             price_inr=price,
             url=link,
+            image=img if isinstance(img, str) and img.startswith("https://") else None,
             rating=float(rating) if rating is not None else None,
             rating_count=int(count) if count is not None else None,
             note=it.get("delivery") or None,
@@ -369,31 +373,15 @@ async def google_image_urls(query: str, limit: int = 15) -> list[str]:
     return list(urls)
 
 
-async def _fill_missing_images(result: dict, fallback_query: str) -> None:
-    """Populate missing (or duplicate) offer.image fields with unique Google Images URLs."""
-    offers = list(result.get("top_by_price") or []) + list(result.get("top_by_rating") or [])
+def _dedupe_offer_images(result: dict) -> None:
+    """Ensure no offer image URL is repeated across top_by_price and top_by_rating (0 API calls)."""
     used: set[str] = set()
-    need_img: list[dict] = []
-    for o in offers:
+    for o in list(result.get("top_by_price") or []) + list(result.get("top_by_rating") or []):
         img = o.get("image")
         if isinstance(img, str) and img.startswith("https://") and img not in used:
             used.add(img)
         else:
             o["image"] = None
-            need_img.append(o)
-    if not need_img:
-        return
-    queries = list({(o.get("product") or fallback_query) for o in need_img} | {fallback_query})
-    results = await asyncio.gather(*(google_image_urls(q, limit=15) for q in queries))
-    by_q = dict(zip(queries, results))
-    fallback_pool = by_q.get(fallback_query, [])
-    for o in need_img:
-        q = o.get("product") or fallback_query
-        pool = by_q.get(q, []) + fallback_pool
-        picked = next((u for u in pool if u not in used), None)
-        if picked:
-            used.add(picked)
-            o["image"] = picked
 
 
 async def find_prices(subcategory: str, category: str, city: str | None, n: int = 5) -> dict:
@@ -413,7 +401,7 @@ async def find_prices(subcategory: str, category: str, city: str | None, n: int 
             result = await _search_serper(subcategory, category, city, n)
         else:
             result = await _search_serpapi(subcategory, category, city, n)
-        await _fill_missing_images(result, subcategory)
+        _dedupe_offer_images(result)
         _cache[key] = (time.time() + CACHE_SECONDS, result)
         return result
     except httpx.RequestError:
