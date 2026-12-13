@@ -17,6 +17,7 @@ Results are cached in memory for 6 hours.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import hashlib
 import json
 import logging
@@ -229,9 +230,17 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
             seen_ids.add(id(o))
             candidates.append(o)
 
-    if status == "ok" and candidates:
-        rev_lists = await asyncio.gather(*(_fetch_website_reviews(o, fallback_query) for o in candidates))
-        for o, raw_revs in zip(candidates, rev_lists):
+    # Only fetch & compare website reviews when two or more candidates share the same rating or average rating.
+    score_counts = Counter(o.score for o in candidates if o.score > 0)
+    rating_counts = Counter(round(o.rating, 2) for o in candidates if o.rating is not None)
+    tied_offers = [
+        o for o in candidates
+        if (o.score > 0 and score_counts[o.score] > 1)
+        or (o.rating is not None and rating_counts[round(o.rating, 2)] > 1)
+    ]
+    if status == "ok" and tied_offers:
+        rev_lists = await asyncio.gather(*(_fetch_website_reviews(o, fallback_query) for o in tied_offers))
+        for o, raw_revs in zip(tied_offers, rev_lists):
             _apply_offer_review_analysis(o, raw_revs)
 
     by_price = sorted(deduped, key=lambda o: (o.price_inr, -o.score))[:n]

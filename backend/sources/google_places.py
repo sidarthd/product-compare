@@ -17,6 +17,7 @@ in memory for at most 1 hour, never written to disk.
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import logging
 import os
 import time
@@ -153,13 +154,21 @@ async def _serper_places(text: str) -> list[Store]:
         stores.append((st, cid))
 
     stores.sort(key=lambda pair: pair[0].score, reverse=True)
-    # Fetch and compare actual Google Maps reviews for the top 8 candidate stores.
+    # Only fetch & compare reviews for stores tied on rating or Bayesian average rating.
     top_candidates = stores[:8]
-    review_lists = await asyncio.gather(
-        *(_fetch_serper_place_reviews(cid, serper_key) for _, cid in top_candidates)
-    )
-    for (st, _), raw_revs in zip(top_candidates, review_lists):
-        _apply_review_analysis(st, raw_revs)
+    score_counts = Counter(st.score for st, _ in top_candidates if st.score > 0)
+    rating_counts = Counter(round(st.rating, 2) for st, _ in top_candidates if st.rating is not None)
+    tied = [
+        (st, cid) for st, cid in top_candidates
+        if (st.score > 0 and score_counts[st.score] > 1)
+        or (st.rating is not None and rating_counts[round(st.rating, 2)] > 1)
+    ]
+    if tied:
+        review_lists = await asyncio.gather(
+            *(_fetch_serper_place_reviews(cid, serper_key) for _, cid in tied)
+        )
+        for (st, _), raw_revs in zip(tied, review_lists):
+            _apply_review_analysis(st, raw_revs)
 
     ranked = [st for st, _ in stores]
     ranked.sort(key=lambda s: s.score, reverse=True)
@@ -191,7 +200,7 @@ async def top_stores(query: str, city: str | None, n: int = 5) -> list[Store]:
         except ValueError:
             msg = None
         raise PlacesError(f"Google Places error (HTTP {r.status_code}){': ' + msg if msg else ''}")
-    stores = []
+    stores_with_revs: list[tuple[Store, list[dict]]] = []
     for p in r.json().get("places", []):
         if p.get("businessStatus") not in (None, "OPERATIONAL"):
             continue  # skip closed shops
@@ -214,8 +223,13 @@ async def top_stores(query: str, city: str | None, n: int = 5) -> list[Store]:
             phone=p.get("nationalPhoneNumber"), website=p.get("websiteUri"),
             maps_url=p.get("googleMapsUri"), score=_score(rating, count),
         )
-        _apply_review_analysis(st, raw_revs)
-        stores.append(st)
+        stores_with_revs.append((st, raw_revs))
+    score_counts = Counter(st.score for st, _ in stores_with_revs if st.score > 0)
+    rating_counts = Counter(round(st.rating, 2) for st, _ in stores_with_revs if st.rating is not None)
+    for st, raw_revs in stores_with_revs:
+        if (st.score > 0 and score_counts[st.score] > 1) or (st.rating is not None and rating_counts[round(st.rating, 2)] > 1):
+            _apply_review_analysis(st, raw_revs)
+    stores = [st for st, _ in stores_with_revs]
     stores.sort(key=lambda s: s.score, reverse=True)
     _cache[key] = (time.time() + CACHE_SECONDS, stores)
     return stores[:n]
