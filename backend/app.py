@@ -98,11 +98,12 @@ def subcategory_specs(category: str = Query(...), subcategory: str = Query(...))
     """Return tailored specification options and cascading rules for the chosen sub-category."""
     cat = _category(category, subcategory)
     fallback = CATEGORIES[cat.name].get("specs") if cat.name in CATEGORIES else None
+    specs = specs_for(cat.name, subcategory, fallback)
     return {
         "category": cat.name,
         "subcategory": subcategory,
-        "specs": specs_for(cat.name, subcategory, fallback),
-        "rules": rules_for(subcategory),
+        "specs": specs,
+        "rules": rules_for(cat.name, subcategory, specs),
     }
 
 
