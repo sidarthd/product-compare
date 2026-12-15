@@ -49,6 +49,7 @@ _img_cache: dict[str, tuple[float, list[str]]] = {}
 _site_review_cache: dict[str, tuple[float, list[dict]]] = {}
 _direct_url_cache: dict[str, tuple[float, tuple[str, float | None, int | None, str | None]]] = {}
 _page_review_cache: dict[str, tuple[float, tuple[float | None, int | None, list[dict]]]] = {}
+_store_price_cache: dict[str, tuple[float, float | None]] = {}
 _working_gemini_model: str | None = None
 
 
@@ -881,6 +882,107 @@ async def find_prices(subcategory: str, category: str, city: str | None, n: int 
             return demo
         log.error("Online vendor search (%s) failed: %s", provider, e)
         return _unavailable(f"Online vendor search failed ({e}).")
+
+
+_PROMO_WORDS_RE = re.compile(r"\b(off|discount|save|cashback|delivery|shipping|free above|min\.? order|coupon)\b", re.I)
+
+
+def _extract_rupee_price(text: str, ref_min: float | None, ref_max: float | None) -> float | None:
+    if not text:
+        return None
+    for m in re.finditer(r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)", text, flags=re.I):
+        start, end = m.span()
+        ctx = text[max(0, start - 22):min(len(text), end + 22)]
+        if _PROMO_WORDS_RE.search(ctx):
+            continue
+        val = _parse_inr(m.group(1))
+        if val is None or val < 10:
+            continue
+        if ref_min is not None and ref_max is not None:
+            if val < ref_min * 0.4 or val > ref_max * 2.5:
+                continue
+        return val
+    return None
+
+
+async def lookup_store_prices(stores: list[dict], product_query: str, offers: list[dict]) -> dict[int, float]:
+    """Resolve actual product prices (INR) for physical stores from matched online offers or store websites."""
+    if not stores:
+        return {}
+    sorted_offers = sorted((o for o in offers if o.get("price_inr")), key=lambda o: float(o["price_inr"]))
+    prices = [float(o["price_inr"]) for o in sorted_offers]
+    ref_min = min(prices) if prices else None
+    ref_max = max(prices) if prices else None
+
+    out: dict[int, float] = {}
+    need_lookup: list[tuple[int, str, str, str]] = []
+    short_prod = _short_product_terms(product_query, 6)
+    social_skip = {"facebook.com", "instagram.com", "youtube.com", "twitter.com", "x.com", "linkedin.com"}
+
+    for idx, s in enumerate(stores):
+        raw_name = (s.get("name") or "").strip()
+        clean_name = re.split(r"\s[-|,]\s", raw_name)[0].strip()
+        clean_name = re.sub(r"\s*\(DEMO\)", "", clean_name, flags=re.I).strip()
+        name_low = clean_name.lower()
+        web = s.get("website") or ""
+        store_dom = _domain(web) if web.startswith("https://") else ""
+        if _is_google_url(web) or store_dom in social_skip:
+            store_dom = ""
+
+        matched_price: float | None = None
+        for o in sorted_offers:
+            o_dom = _domain(o.get("url") or "")
+            o_seller = re.sub(r"\s*\(DEMO\)", "", (o.get("seller") or ""), flags=re.I).strip().lower()
+            if store_dom and o_dom and store_dom == o_dom:
+                matched_price = float(o["price_inr"])
+                break
+            if len(o_seller) >= 4 and len(name_low) >= 4 and (o_seller in name_low or name_low in o_seller):
+                matched_price = float(o["price_inr"])
+                break
+        if matched_price is not None:
+            out[idx] = matched_price
+        else:
+            need_lookup.append((idx, clean_name, store_dom, short_prod))
+
+    serper_key = os.getenv("SERPER_API_KEY", "")
+    if not serper_key or not need_lookup:
+        return out
+
+    sem = asyncio.Semaphore(6)
+
+    async def _fetch_one(idx: int, name: str, dom: str, prod: str) -> tuple[int, float | None]:
+        cache_key = f"{dom or name}|{prod}".lower()
+        hit = _store_price_cache.get(cache_key)
+        if hit and hit[0] > time.time():
+            return idx, hit[1]
+        q = f"site:{dom} {prod} price".strip() if dom else f'"{name}" {prod} price ₹ India'.strip()
+        found: float | None = None
+        try:
+            async with sem:
+                async with httpx.AsyncClient(timeout=7) as client:
+                    r = await client.post(
+                        "https://google.serper.dev/search",
+                        json={"q": q, "gl": "in", "hl": "en", "num": 4},
+                        headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                    )
+            if r.status_code == 200:
+                for it in r.json().get("organic", []):
+                    p = _parse_inr(it.get("price")) or _extract_rupee_price(
+                        f"{it.get('title') or ''} {it.get('snippet') or ''}", ref_min, ref_max
+                    )
+                    if p is not None:
+                        found = p
+                        break
+        except Exception as e:
+            log.debug("Store price lookup failed for %s: %s", name, e)
+        _store_price_cache[cache_key] = (time.time() + CACHE_SECONDS, found)
+        return idx, found
+
+    results = await asyncio.gather(*(_fetch_one(i, nm, dm, pr) for i, nm, dm, pr in need_lookup[:10]))
+    for idx, p in results:
+        if p is not None:
+            out[idx] = p
+    return out
 
 
 def _unavailable(note: str) -> dict:

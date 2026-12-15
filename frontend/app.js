@@ -290,7 +290,7 @@ function renderUnifiedItem(item, idx, mode) {
 
   const priceHtml = item.price_inr != null
     ? `<span class="price ${mode === "price" && idx === 0 ? "best" : ""}">${inr(item.price_inr)}</span>`
-    : `<span class="price muted small">In-store / check price</span>`;
+    : "";
 
   const ratingHtml = item.rating != null
     ? `<span class="stars">${stars(item.rating)}</span><strong>${item.rating}</strong>

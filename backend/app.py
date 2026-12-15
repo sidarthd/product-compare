@@ -171,13 +171,14 @@ async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
             item["image"] = None
         unified.append(item)
 
+    store_prices = await vendor_prices.lookup_store_prices(stores, product_query, by_price + by_rating)
     need_img: list[dict] = [it for it in unified if not it.get("image")]
-    for s in stores:
+    for idx_s, s in enumerate(stores):
         item = {
             "vendor_type": "offline",
             "seller": s.get("name") or "Physical Store",
             "product": f"{subcategory} (Physical Store)",
-            "price_inr": None,
+            "price_inr": store_prices.get(idx_s),
             "url": s.get("maps_url") or s.get("website") or "",
             "maps_url": s.get("maps_url"),
             "website": s.get("website"),
