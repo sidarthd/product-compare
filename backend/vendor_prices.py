@@ -217,12 +217,12 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         o.score = _rating_score(o.rating, o.rating_count)
         deduped.append(o)
 
-    cand_price = sorted(deduped, key=lambda o: o.price_inr)[: n + 2]
+    cand_price = sorted(deduped, key=lambda o: o.price_inr)[:10]
     cand_rating = sorted(
         deduped,
         key=lambda o: (o.score, o.rating or 0.0, o.rating_count or 0, -o.price_inr),
         reverse=True,
-    )[: n + 2]
+    )[:10]
     candidates: list[Offer] = []
     seen_ids: set[int] = set()
     for o in cand_price + cand_rating:
@@ -237,7 +237,7 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         o for o in candidates
         if (o.score > 0 and score_counts[o.score] > 1)
         or (o.rating is not None and rating_counts[round(o.rating, 2)] > 1)
-    ]
+    ][:8]
     if status == "ok" and tied_offers:
         rev_lists = await asyncio.gather(*(_fetch_website_reviews(o, fallback_query) for o in tied_offers))
         for o, raw_revs in zip(tied_offers, rev_lists):
@@ -352,7 +352,7 @@ async def _search_gemini(subcategory: str, category: str, city: str | None, n: i
 async def _search_serper(subcategory: str, category: str, city: str | None, n: int) -> dict:
     api_key = os.getenv("SERPER_API_KEY", "")
     q = f"{subcategory} price India"
-    payload = {"q": q, "gl": "in", "hl": "en", "num": 20}
+    payload = {"q": q, "gl": "in", "hl": "en", "num": 40}
     if city:
         payload["location"] = f"{city}, India"
     async with httpx.AsyncClient(timeout=15) as client:
@@ -424,7 +424,7 @@ async def _search_serpapi(subcategory: str, category: str, city: str | None, n: 
     return await _enrich_and_finalize(offers, "serpapi", len(items), 0, n, subcategory)
 
 
-def demo_offers(subcategory: str, category: str, city: str | None, n: int = 5) -> dict:
+def demo_offers(subcategory: str, category: str, city: str | None, n: int = 40) -> dict:
     """Fictional DEMO online vendors (with both prices and ratings) when no search API key is set."""
     seed = int(hashlib.sha256(f"{category}|{subcategory}".encode()).hexdigest()[:12], 16)
     rng = random.Random(seed)
@@ -443,27 +443,31 @@ def demo_offers(subcategory: str, category: str, city: str | None, n: int = 5) -
         ("Good quality and value for money, smooth installation.", 4),
         ("Product works great though delivery took an extra day.", 4),
     ]
+    variants = ["Standard Edition", "Pro Series", "Value Pack", "2026 Model", "Plus Edition", "Smart Edition"]
     base_price = rng.choice([2499, 4999, 9999, 15999, 24999, 39999, 54999])
     offers: list[Offer] = []
-    for seller, url in sellers:
-        price = round(base_price * rng.uniform(0.88, 1.15) / 10) * 10 - 1
-        rating = round(rng.uniform(3.7, 4.8), 1)
-        count = rng.randint(45, 4200)
-        o = Offer(
-            seller=f"{seller} (DEMO)",
-            product=f"{subcategory} — Sample Listing",
-            price_inr=float(price),
-            url=url,
-            rating=rating,
-            rating_count=count,
-            note="Fictional DEMO price, rating & reviews",
-            demo=True,
-        )
-        _apply_offer_review_analysis(
-            o,
-            [{"author": "Demo Buyer", "rating": r, "text": t, "source": _domain(url)} for t, r in sample_revs],
-        )
-        offers.append(o)
+    for v in variants:
+        for seller, url in sellers:
+            if len(offers) >= n:
+                break
+            price = round(base_price * rng.uniform(0.84, 1.22) / 10) * 10 - 1
+            rating = round(rng.uniform(3.7, 4.9), 1)
+            count = rng.randint(45, 4200)
+            o = Offer(
+                seller=f"{seller} (DEMO)",
+                product=f"{subcategory} — {v}",
+                price_inr=float(price),
+                url=url,
+                rating=rating,
+                rating_count=count,
+                note="Fictional DEMO price, rating & reviews",
+                demo=True,
+            )
+            _apply_offer_review_analysis(
+                o,
+                [{"author": "Demo Buyer", "rating": r, "text": t, "source": _domain(url)} for t, r in sample_revs],
+            )
+            offers.append(o)
     note = (
         "No live Google search key configured (set GEMINI_API_KEY, SERPER_API_KEY, or "
         "SERPAPI_API_KEY for live Google search). Showing fictional DEMO online vendors."
@@ -482,17 +486,40 @@ def demo_offers(subcategory: str, category: str, city: str | None, n: int = 5) -
     }
 
 
-async def google_image_urls(query: str, limit: int = 15) -> list[str]:
-    """Return a list of unique product image URLs from Google Images (cached 6h)."""
+_BULK_FOOD_KEYWORDS = (
+    "grocer", "food", "pantry", "staple", "lentil", "dal", "pulse", "rice", "grain",
+    "wheat", "flour", "atta", "spice", "masala", "nut", "dry fruit", "seed", "bean",
+    "sugar", "salt", "tea", "coffee", "fruit", "vegetable", "herb", "oats", "millet",
+)
+_PACKAGED_HINTS = ("packet", "pouch", "packaging", "packed", "wrapper", "carton", "pack of", "sealed bag", "box pack")
+
+
+def _loose_image_query(query: str, category: str | None = None) -> str:
+    q = " ".join((query or "").split())
+    combined = f"{category or ''} {q}".lower()
+    if any(kw in combined for kw in _BULK_FOOD_KEYWORDS):
+        return f"{q} loose unpackaged -packet -pouch -packaging -box -bag"
+    return f"{q} unpackaged product -packaging -box -carton"
+
+
+def _is_packaged(item: dict) -> bool:
+    txt = f"{item.get('title') or ''} {item.get('imageUrl') or ''} {item.get('thumbnail') or ''}".lower()
+    return any(h in txt for h in _PACKAGED_HINTS)
+
+
+async def google_image_urls(query: str, limit: int = 40, category: str | None = None) -> list[str]:
+    """Return unique loose/unpackaged product image URLs from Google Images (cached 6h)."""
     q = " ".join((query or "").split())
     if not q:
         return []
-    key = q.lower()
+    loose_q = _loose_image_query(q, category)
+    key = loose_q.lower()
     hit = _img_cache.get(key)
     if hit and hit[0] > time.time():
         return list(hit[1])
 
-    urls: list[str] = []
+    clean_urls: list[str] = []
+    fallback_urls: list[str] = []
     seen: set[str] = set()
     serper_key = os.getenv("SERPER_API_KEY", "")
     serpapi_key = os.getenv("SERPAPI_API_KEY", "")
@@ -501,7 +528,7 @@ async def google_image_urls(query: str, limit: int = 15) -> list[str]:
             if serper_key:
                 r = await client.post(
                     "https://google.serper.dev/images",
-                    json={"q": q, "gl": "in", "hl": "en", "num": max(10, limit)},
+                    json={"q": loose_q, "gl": "in", "hl": "en", "num": max(15, limit)},
                     headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
                 )
                 if r.status_code == 200:
@@ -509,27 +536,34 @@ async def google_image_urls(query: str, limit: int = 15) -> list[str]:
                         cand = it.get("thumbnailUrl") or it.get("imageUrl")
                         if isinstance(cand, str) and cand.startswith("https://") and cand not in seen:
                             seen.add(cand)
-                            urls.append(cand)
+                            if _is_packaged(it):
+                                fallback_urls.append(cand)
+                            else:
+                                clean_urls.append(cand)
             elif serpapi_key:
                 r = await client.get(
                     "https://serpapi.com/search.json",
-                    params={"engine": "google_images", "q": q, "gl": "in", "hl": "en", "api_key": serpapi_key},
+                    params={"engine": "google_images", "q": loose_q, "gl": "in", "hl": "en", "api_key": serpapi_key},
                 )
                 if r.status_code == 200:
                     for it in r.json().get("images_results", []):
                         cand = it.get("thumbnail") or it.get("original")
                         if isinstance(cand, str) and cand.startswith("https://") and cand not in seen:
                             seen.add(cand)
-                            urls.append(cand)
+                            if _is_packaged(it):
+                                fallback_urls.append(cand)
+                            else:
+                                clean_urls.append(cand)
     except Exception as e:
-        log.debug("Google Images lookup failed for %r: %s", q, e)
+        log.debug("Google Images lookup failed for %r: %s", loose_q, e)
 
+    urls = clean_urls + fallback_urls
     _img_cache[key] = (time.time() + CACHE_SECONDS, urls)
     return list(urls)
 
 
-async def _fill_missing_images(result: dict, fallback_query: str) -> None:
-    """Use vendor images first; fill any missing or duplicate offer images with unique Google Images URLs."""
+async def _fill_missing_images(result: dict, fallback_query: str, category: str | None = None) -> None:
+    """Use vendor images first; fill any missing or duplicate offer images with unique loose Google Images URLs."""
     offers = list(result.get("top_by_price") or []) + list(result.get("top_by_rating") or [])
     used: set[str] = set()
     need_img: list[dict] = []
@@ -542,20 +576,15 @@ async def _fill_missing_images(result: dict, fallback_query: str) -> None:
             need_img.append(o)
     if not need_img:
         return
-    queries = list({(o.get("product") or fallback_query) for o in need_img} | {fallback_query})
-    results = await asyncio.gather(*(google_image_urls(q, limit=15) for q in queries))
-    by_q = dict(zip(queries, results))
-    fallback_pool = by_q.get(fallback_query, [])
+    pool = await google_image_urls(fallback_query, limit=40, category=category)
     for o in need_img:
-        q = o.get("product") or fallback_query
-        pool = by_q.get(q, []) + fallback_pool
         picked = next((u for u in pool if u not in used), None)
         if picked:
             used.add(picked)
             o["image"] = picked
 
 
-async def find_prices(subcategory: str, category: str, city: str | None, n: int = 5) -> dict:
+async def find_prices(subcategory: str, category: str, city: str | None, n: int = 40) -> dict:
     key = f"{category}|{subcategory}|{city or ''}|{n}".lower()
     hit = _cache.get(key)
     if hit and hit[0] > time.time():
@@ -572,7 +601,7 @@ async def find_prices(subcategory: str, category: str, city: str | None, n: int 
             result = await _search_serper(subcategory, category, city, n)
         else:
             result = await _search_serpapi(subcategory, category, city, n)
-        await _fill_missing_images(result, subcategory)
+        await _fill_missing_images(result, subcategory, category=category)
         _cache[key] = (time.time() + CACHE_SECONDS, result)
         return result
     except httpx.RequestError:

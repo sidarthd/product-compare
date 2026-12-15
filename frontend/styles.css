@@ -367,6 +367,19 @@ ol.vendor-list .price { font-size: 16px; margin-left: 6px; }
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
 }
 .vendor-info { min-width: 0; flex: 1; }
+.vendor-head-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vendor-rating-line { margin: 2px 0; }
+.vendor-type { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; text-transform: uppercase; letter-spacing: 0.03em; }
+.vendor-type.online { background: #dbeafe; color: var(--accent-deep); }
+.vendor-type.offline { background: #fef3c7; color: #92400e; }
+.vendor-actions { margin-top: 5px; }
+.details-link { display: inline-block; font-size: 12px; font-weight: 600; color: var(--accent-deep); text-decoration: none; padding: 3px 10px; border-radius: 99px; background: #eff6ff; border: 1px solid #bfdbfe; transition: background .15s, border-color .15s; }
+.details-link:hover { background: #dbeafe; border-color: var(--accent); }
+.sort-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 10px 0 14px; }
+.sort-tabs { display: inline-flex; gap: 6px; padding: 5px; border-radius: 12px; background: linear-gradient(125deg, #0f172a 0%, #1e3a8a 100%); box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.35); }
+.sort-tab { background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.14); color: rgba(226, 232, 240, 0.9); padding: 7px 15px; border-radius: 9px; font-size: 13px; font-weight: 600; box-shadow: none; }
+.sort-tab:hover:not(:disabled) { transform: none; box-shadow: none; background: rgba(255, 255, 255, 0.16); }
+.sort-tab.active { background: linear-gradient(135deg, #ffffff 0%, #eff6ff 100%); color: var(--accent-deep); border-color: #fff; box-shadow: 0 3px 10px rgba(15, 23, 42, 0.25); }
 .rev-summary { font-size: 12px; color: var(--fg); margin: 4px 0 3px; line-height: 1.4; }
 .rev-score { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 99px; background: #e0e7ff; color: var(--accent-deep); margin-right: 4px; }
 .rev-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 3px 0 4px; }

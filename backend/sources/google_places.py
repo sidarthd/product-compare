@@ -175,7 +175,7 @@ async def _serper_places(text: str) -> list[Store]:
     return ranked
 
 
-async def top_stores(query: str, city: str | None, n: int = 5) -> list[Store]:
+async def top_stores(query: str, city: str | None, n: int = 20) -> list[Store]:
     """The n best-rated & reviewed open shops on Google for `query` in `city` (or in India)."""
     text = f"{query} in {city}" if city else f"{query} in India"
     key = text.lower()
@@ -235,21 +235,25 @@ async def top_stores(query: str, city: str | None, n: int = 5) -> list[Store]:
     return stores[:n]
 
 
-def demo_stores(query: str, city: str | None, n: int = 5) -> list[Store]:
+def demo_stores(query: str, city: str | None, n: int = 15) -> list[Store]:
     """FICTIONAL shops so the page can be tried without a Google key."""
     import hashlib
     import random
     rng = random.Random(int(hashlib.sha256(f"{query}|{city}".encode()).hexdigest()[:12], 16))
-    names = ["Sample Electronics", "Demo Retail Hub", "Example Mart", "Test Traders", "Mock Store",
-             "Placeholder Bazaar", "Dummy Showroom"]
+    names = [
+        "Sample Electronics", "Demo Retail Hub", "Example Mart", "Test Traders", "Mock Store",
+        "Placeholder Bazaar", "Dummy Showroom", "Metro Appliance Center", "City Square Digital",
+        "Central Plaza Store", "Prime Value Mart", "Heritage Gallery", "Apex Retail Outlet",
+        "Sunrise Megastore", "Grand Junction Shop",
+    ]
     sample_revs = [
         ("Genuine original products and helpful staff. Reasonable price and quick billing.", 5),
         ("Good variety in stock, polite service and smooth warranty explanation.", 4),
         ("Nice showroom, though weekend billing took a bit longer than expected.", 4),
     ]
     out = []
-    for name in rng.sample(names, n):
-        rating, count = round(rng.uniform(3.6, 4.8), 1), rng.randint(20, 2500)
+    for name in rng.sample(names, min(n, len(names))):
+        rating, count = round(rng.uniform(3.6, 4.9), 1), rng.randint(20, 2500)
         st = Store(place_id="demo", name=f"{name} (DEMO)", address=f"Fictional address, {city or 'India'}",
                    rating=rating, rating_count=count, score=_score(rating, count), demo=True)
         _apply_review_analysis(

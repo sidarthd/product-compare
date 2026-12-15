@@ -31,6 +31,12 @@
       <label class="field">City <small class="muted">(for shops near you; optional)</small>
         <select id="city-select"><option value="">All India</option></select>
       </label>
+      <label class="field">Rank results by
+        <select id="rank-select">
+          <option value="rating">Rating &amp; Review-wise</option>
+          <option value="price">Price-wise (lowest first)</option>
+        </select>
+      </label>
     </div>
 
     <div id="spec-box" class="spec-box hidden">
@@ -55,30 +61,25 @@
   </section>
 
   <section id="step-2" class="step hidden">
-    <h2>2. Top 5 vendors: <span id="chosen-sub"></span></h2>
+    <h2>2. Vendors &amp; Products: <span id="chosen-sub"></span> <small id="stores-where" class="muted"></small></h2>
     <div id="source-bar" class="source-bar"></div>
 
-    <div class="vendor-panels">
-      <div class="panel">
-        <h4>Top 5 Stores — Ratings &amp; Reviews <span id="stores-where" class="muted"></span></h4>
-        <div id="stores"><p class="muted">Loading…</p></div>
-        <p class="attribution">Shop data &amp; reviews © Google Maps. Ranked by Google rating, review count, and customer review sentiment.</p>
+    <div class="sort-bar">
+      <div class="sort-tabs" id="sort-tabs" role="tablist" aria-label="Ranking mode">
+        <button type="button" class="sort-tab active" data-sort="rating">Rating &amp; Review-wise</button>
+        <button type="button" class="sort-tab" data-sort="price">Price-wise</button>
       </div>
-      <div class="panel">
-        <h4>Top 5 Online Vendors — Price-wise</h4>
-        <div id="prices"><p class="muted">Loading…</p></div>
-        <p class="attribution">Lowest prices via Google search, paired with website review comparison. Check the seller's page before paying.</p>
-      </div>
-      <div class="panel">
-        <h4>Top 5 Online Vendors — Ratings &amp; Reviews</h4>
-        <div id="online-ratings"><p class="muted">Loading…</p></div>
-        <p class="attribution">Ranked by star rating, review count, and customer review sentiment from each seller's website.</p>
-      </div>
+      <span id="result-summary" class="muted small"></span>
     </div>
 
+    <div id="unified-notes"></div>
+    <div id="unified-results" class="panel"><p class="muted">Searching Google Maps &amp; online vendors…</p></div>
+
     <div class="actions" style="margin-top:16px">
+      <button type="button" id="load-more-btn" class="hidden">More</button>
       <button class="back" data-go="1">← Back</button>
     </div>
+    <p class="attribution">Combined results from Google Maps / Places &amp; Google Shopping. Verify prices and availability on the seller's page before paying.</p>
   </section>
 </main>
 </div>

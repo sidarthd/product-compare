@@ -109,16 +109,17 @@ def subcategory_specs(category: str = Query(...), subcategory: str = Query(...))
 
 @app.get("/api/vendors/stores")
 async def vendor_stores(category: str = Query(...), subcategory: str = Query(...),
-                        city: str | None = Query(None), specs: str | None = Query(None)):
-    """Top 5 shops by Google rating (Google Places API). Fictional DEMO shops without a key."""
+                        city: str | None = Query(None), specs: str | None = Query(None),
+                        n: int = Query(20, ge=1, le=50)):
+    """Top physical shops by Google rating & reviews (Google Places API). Fictional DEMO shops without a key."""
     cat = _category(category, subcategory)
     query = f"{cat.name} store"
     if not google_places.configured():
         return {"status": "demo", "query": query, "city": city,
                 "note": "Google is not connected (set GOOGLE_MAPS_API_KEY or SERPER_API_KEY), so these shops are fictional DEMO data.",
-                "stores": [s.model_dump() for s in google_places.demo_stores(query, city)]}
+                "stores": [s.model_dump() for s in google_places.demo_stores(query, city, n=min(n, 15))]}
     try:
-        stores = await google_places.top_stores(query, city)
+        stores = await google_places.top_stores(query, city, n=n)
     except (google_places.PlacesError, Exception) as e:  # never break the page on a source failure
         logging.getLogger(__name__).warning("Places search failed: %s", e)
         return {"status": "error", "query": query, "city": city, "note": str(e), "stores": []}
@@ -128,52 +129,113 @@ async def vendor_stores(category: str = Query(...), subcategory: str = Query(...
 
 @app.get("/api/vendors/prices")
 async def vendor_prices_(category: str = Query(...), subcategory: str = Query(...),
-                         city: str | None = Query(None), specs: str | None = Query(None)):
-    """Top 5 online vendors (both price-wise and ratings-wise) via Google/web search."""
+                         city: str | None = Query(None), specs: str | None = Query(None),
+                         n: int = Query(40, ge=1, le=60)):
+    """Online vendors (both price-wise and ratings/reviews-wise) via Google/web search."""
     cat = _category(category, subcategory)
     clean_specs = " ".join((specs or "").split())
     product_query = f"{subcategory} {clean_specs}".strip() if clean_specs else subcategory
-    return await vendor_prices.find_prices(product_query, cat.name, city)
+    return await vendor_prices.find_prices(product_query, cat.name, city, n=n)
 
 
 @app.get("/api/vendors/top")
 async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
                      city: str | None = Query(None), specs: str | None = Query(None)):
-    """Unified endpoint returning top 5 physical stores (ratings-wise) and top 5 online vendors
-    (both price-wise and ratings-wise) in parallel."""
+    """Unified endpoint returning combined online + offline vendors (up to 50),
+    ranked both price-wise and rating & review-wise."""
     clean_specs = " ".join((specs or "").split())
     product_query = f"{subcategory} {clean_specs}".strip() if clean_specs else subcategory
     stores_res, prices_res = await asyncio.gather(
-        vendor_stores(category=category, subcategory=subcategory, city=city, specs=clean_specs or None),
-        vendor_prices_(category=category, subcategory=subcategory, city=city, specs=clean_specs or None),
+        vendor_stores(category=category, subcategory=subcategory, city=city, specs=clean_specs or None, n=20),
+        vendor_prices_(category=category, subcategory=subcategory, city=city, specs=clean_specs or None, n=40),
     )
     stores = stores_res.get("stores", [])
     by_price = prices_res.get("top_by_price", prices_res.get("offers", []))
     by_rating = prices_res.get("top_by_rating", [])
 
-    # Use vendor/Places images first; fill any missing or duplicate images with unique Google Images URLs.
+    # Merge unique online offers + offline stores into a unified pool
     used_imgs: set[str] = set()
+    unified: list[dict] = []
+    seen_online: set[tuple] = set()
     for o in list(by_price) + list(by_rating):
-        if isinstance(o.get("image"), str) and o["image"].startswith("https://"):
-            used_imgs.add(o["image"])
-    need_store_img = []
-    for s in stores:
-        img = s.get("image")
+        key = (o.get("seller"), o.get("product"), o.get("price_inr"), o.get("url"))
+        if key in seen_online:
+            continue
+        seen_online.add(key)
+        item = dict(o)
+        item["vendor_type"] = "online"
+        img = item.get("image")
         if isinstance(img, str) and img.startswith("https://") and img not in used_imgs:
             used_imgs.add(img)
         else:
+            item["image"] = None
+        unified.append(item)
+
+    need_img: list[dict] = [it for it in unified if not it.get("image")]
+    for s in stores:
+        item = {
+            "vendor_type": "offline",
+            "seller": s.get("name") or "Physical Store",
+            "product": f"{subcategory} (Physical Store)",
+            "price_inr": None,
+            "url": s.get("maps_url") or s.get("website") or "",
+            "maps_url": s.get("maps_url"),
+            "website": s.get("website"),
+            "address": s.get("address"),
+            "phone": s.get("phone"),
+            "rating": s.get("rating"),
+            "rating_count": s.get("rating_count", 0),
+            "score": s.get("score", 0.0),
+            "review_sentiment": s.get("review_sentiment"),
+            "review_summary": s.get("review_summary"),
+            "review_pros": s.get("review_pros", []),
+            "review_cons": s.get("review_cons", []),
+            "reviews": s.get("reviews", []),
+            "reviews_analyzed": s.get("reviews_analyzed", 0),
+            "image": None,
+            "note": None,
+            "demo": s.get("demo", False),
+        }
+        img = s.get("image")
+        if isinstance(img, str) and img.startswith("https://") and img not in used_imgs:
+            used_imgs.add(img)
+            item["image"] = img
+            s["image"] = img
+        else:
             s["image"] = None
-            need_store_img.append(s)
-    if need_store_img:
-        pool = await vendor_prices.google_image_urls(product_query, limit=20)
-        if len([u for u in pool if u not in used_imgs]) < len(need_store_img):
-            extra = await vendor_prices.google_image_urls(f"{subcategory} India", limit=20)
+            need_img.append(item)
+        unified.append(item)
+
+    if need_img:
+        pool = await vendor_prices.google_image_urls(product_query, limit=40, category=category)
+        if len([u for u in pool if u not in used_imgs]) < len(need_img):
+            extra = await vendor_prices.google_image_urls(f"{subcategory} India", limit=40, category=category)
             pool = pool + [u for u in extra if u not in pool]
-        for s in need_store_img:
+        for item in need_img:
             picked = next((u for u in pool if u not in used_imgs), None)
             if picked:
                 used_imgs.add(picked)
-                s["image"] = picked
+                item["image"] = picked
+
+    items_by_price = sorted(
+        unified,
+        key=lambda it: (
+            0 if it.get("price_inr") is not None else 1,
+            it.get("price_inr") if it.get("price_inr") is not None else 1e12,
+            -(it.get("score") or 0.0),
+        ),
+    )[:50]
+
+    items_by_rating = sorted(
+        unified,
+        key=lambda it: (
+            it.get("score") or 0.0,
+            it.get("rating") or 0.0,
+            it.get("rating_count") or 0,
+            -(it.get("price_inr") if it.get("price_inr") is not None else 1e12),
+        ),
+        reverse=True,
+    )[:50]
 
     return {
         "category": category,
@@ -183,14 +245,17 @@ async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
         "city": city,
         "stores_status": stores_res.get("status"),
         "stores_note": stores_res.get("note"),
-        "stores": stores,
+        "stores": stores[:5],
         "online_status": prices_res.get("status"),
         "online_provider": prices_res.get("provider"),
         "online_note": prices_res.get("note"),
         "online_searched": prices_res.get("searched", 0),
         "online_dropped": prices_res.get("dropped", 0),
-        "online_by_price": by_price,
-        "online_by_rating": by_rating,
+        "online_by_price": by_price[:5],
+        "online_by_rating": by_rating[:5],
+        "items_by_price": items_by_price,
+        "items_by_rating": items_by_rating,
+        "total_count": len(items_by_rating),
     }
 
 

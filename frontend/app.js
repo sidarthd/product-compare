@@ -177,11 +177,14 @@ $("#find-btn").onclick = () => {
   const brand = ($("#brand-model").value || "").trim();
   const parts = [customProduct, brand, ...checked].filter(Boolean);
   const specs = parts.join(" ");
-  loadVendors(cat, sub, city, parts, specs);
+  const sortMode = $("#rank-select")?.value || "rating";
+  loadVendors(cat, sub, city, parts, specs, sortMode);
 };
 
-// ---------- step 2: top vendors (Google shops + online vendors price-wise & ratings-wise) ----------
+// ---------- step 2: unified online + offline vendors with Price-wise / Rating & Review-wise toggle & 5 -> 20 -> 50 pagination ----------
 let vendorSearch = 0;  // ignore answers to an older search
+let unifiedState = { data: null, sortMode: "rating", visibleCount: 5 };
+
 const PROVIDER_LABELS = {
   gemini_google_search: "Google Search (Gemini)",
   serper: "Google Shopping (Serper)",
@@ -199,16 +202,45 @@ function sourceBar(sources) {
       </span>`).join("");
 }
 
-async function loadVendors(cat, sub, city, specParts = [], specs = "") {
+function setSortMode(mode) {
+  unifiedState.sortMode = mode === "price" ? "price" : "rating";
+  unifiedState.visibleCount = 5;
+  document.querySelectorAll("#sort-tabs .sort-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.sort === unifiedState.sortMode);
+  });
+  if ($("#rank-select")) $("#rank-select").value = unifiedState.sortMode;
+  renderUnifiedResults();
+}
+
+document.querySelectorAll("#sort-tabs .sort-tab").forEach((btn) => {
+  btn.onclick = () => setSortMode(btn.dataset.sort);
+});
+
+$("#load-more-btn").onclick = () => {
+  if (unifiedState.visibleCount < 20) {
+    unifiedState.visibleCount = 20;
+  } else {
+    unifiedState.visibleCount = 50;
+  }
+  renderUnifiedResults();
+};
+
+async function loadVendors(cat, sub, city, specParts = [], specs = "", sortMode = "rating") {
   const my = ++vendorSearch;
+  unifiedState = { data: null, sortMode: sortMode === "price" ? "price" : "rating", visibleCount: 5 };
+  document.querySelectorAll("#sort-tabs .sort-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.sort === unifiedState.sortMode);
+  });
+
   const q = `category=${encodeURIComponent(cat)}&subcategory=${encodeURIComponent(sub)}`
     + (city ? `&city=${encodeURIComponent(city)}` : "")
     + (specs ? `&specs=${encodeURIComponent(specs)}` : "");
   $("#chosen-sub").textContent = specParts.length ? `${sub} (${specParts.join(", ")})` : sub;
   $("#stores-where").textContent = city ? `in ${city}` : "in India";
-  $("#stores").innerHTML = `<p class="muted">Searching Google Maps…</p>`;
-  $("#prices").innerHTML = `<p class="muted">Searching Google for lowest prices…</p>`;
-  $("#online-ratings").innerHTML = `<p class="muted">Searching Google for highest-rated online vendors…</p>`;
+  $("#result-summary").textContent = "";
+  $("#unified-notes").innerHTML = "";
+  $("#unified-results").innerHTML = `<p class="muted">Searching Google Maps &amp; online vendors…</p>`;
+  $("#load-more-btn").classList.add("hidden");
   go(2);
 
   api("/api/sources").then((d) => {
@@ -217,14 +249,11 @@ async function loadVendors(cat, sub, city, specParts = [], specs = "") {
 
   api(`/api/vendors/top?${q}`).then((d) => {
     if (my !== vendorSearch) return;
-    renderStores({ status: d.stores_status, note: d.stores_note, stores: d.stores });
-    renderOnlineVendors(d);
+    unifiedState.data = d;
+    renderUnifiedResults();
   }).catch((e) => {
     if (my !== vendorSearch) return;
-    const err = `<p class="error">${esc(e.message)}</p>`;
-    $("#stores").innerHTML = err;
-    $("#prices").innerHTML = err;
-    $("#online-ratings").innerHTML = err;
+    $("#unified-results").innerHTML = `<p class="error">${esc(e.message)}</p>`;
   });
 }
 
@@ -252,67 +281,90 @@ function renderReviewBlock(item) {
   return summary + tags + details;
 }
 
-function renderStores(d) {
-  const note = d.note ? `<p class="${d.status === "error" ? "error" : "warn"}">${esc(d.note)}</p>` : "";
-  if (!d.stores.length) { $("#stores").innerHTML = note + `<p class="muted">No shops found.</p>`; return; }
-  $("#stores").innerHTML = note + `<ol class="vendor-list">${d.stores.map((s) => {
-    const img = safeUrl(s.image);
-    return `
+function renderUnifiedItem(item, idx, mode) {
+  const img = safeUrl(item.image);
+  const isOffline = item.vendor_type === "offline";
+  const badge = isOffline
+    ? `<span class="vendor-type offline">Offline Store</span>`
+    : `<span class="vendor-type online">Online</span>`;
+
+  const priceHtml = item.price_inr != null
+    ? `<span class="price ${mode === "price" && idx === 0 ? "best" : ""}">${inr(item.price_inr)}</span>`
+    : `<span class="price muted small">In-store / check price</span>`;
+
+  const ratingHtml = item.rating != null
+    ? `<span class="stars">${stars(item.rating)}</span><strong>${item.rating}</strong>
+       ${item.rating_count != null ? `<small class="muted">(${Number(item.rating_count).toLocaleString("en-IN")} ${item.demo ? "ratings, DEMO" : "ratings"})</small>` : ""}`
+    : `<small class="muted">No rating shown</small>`;
+
+  const googleFallback = `https://www.google.com/search?q=${encodeURIComponent([item.product, item.seller].filter(Boolean).join(" "))}`;
+  const detailsUrl = isOffline
+    ? (safeUrl(item.website) || safeUrl(item.maps_url) || googleFallback)
+    : (safeUrl(item.url) || googleFallback);
+
+  return `
     <li><div class="vendor-row">
-      ${img ? `<img class="vendor-thumb" src="${img}" alt="${esc(s.name)}" loading="lazy" onerror="this.style.display='none'">` : ""}
+      ${img ? `<img class="vendor-thumb" src="${img}" alt="${esc(item.product || item.seller)}" loading="lazy" onerror="this.style.display='none'">` : ""}
       <div class="vendor-info">
-        <strong>${esc(s.name)}</strong>
-        ${s.rating != null ? `<span class="stars">${stars(s.rating)}</span>${s.rating}
-          <small class="muted">(${Number(s.rating_count).toLocaleString("en-IN")} ${s.demo ? "ratings, DEMO" : "Google ratings"})</small>` : `<small class="muted">no rating yet</small>`}
-        ${s.address ? `<br><small>${esc(s.address)}</small>` : ""}
-        ${s.phone ? `<br><small>📞 ${esc(s.phone)}</small>` : ""}
-        ${renderReviewBlock(s)}
-        <small>${[safeUrl(s.maps_url) ? `<a href="${safeUrl(s.maps_url)}" target="_blank" rel="noopener noreferrer">Google Maps ↗</a>` : "",
-                     safeUrl(s.website) ? `<a href="${safeUrl(s.website)}" target="_blank" rel="noopener noreferrer">Website ↗</a>` : ""].filter(Boolean).join(" · ")}</small>
+        <div class="vendor-head-line">
+          ${badge}
+          <strong>${esc(item.seller)}</strong>
+          ${priceHtml}
+        </div>
+        <div class="vendor-rating-line">${ratingHtml}</div>
+        ${isOffline
+          ? `${item.address ? `<small>${esc(item.address)}</small>` : ""}${item.phone ? `<br><small>📞 ${esc(item.phone)}</small>` : ""}`
+          : `<small>${esc(item.product)}</small>${item.note ? `<br><small class="muted">${esc(item.note)}</small>` : ""}`
+        }
+        ${renderReviewBlock(item)}
+        <div class="vendor-actions"><a class="details-link" href="${detailsUrl}" target="_blank" rel="noopener noreferrer">Show details ↗</a></div>
       </div>
     </div></li>`;
-  }).join("")}</ol>`;
 }
 
-function formatOfferList(list, mode) {
-  return `<ol class="vendor-list">${list.map((o, i) => {
-    const img = safeUrl(o.image);
-    return `
-    <li><div class="vendor-row">
-      ${img ? `<img class="vendor-thumb" src="${img}" alt="${esc(o.product)}" loading="lazy" onerror="this.style.display='none'">` : ""}
-      <div class="vendor-info">
-        <strong>${esc(o.seller)}</strong>
-        <span class="price ${mode === "price" && i === 0 ? "best" : ""}">${inr(o.price_inr)}</span>
-        ${o.rating != null ? `<br><span class="stars">${stars(o.rating)}</span><strong>${o.rating}</strong>
-          ${o.rating_count != null ? `<small class="muted">(${Number(o.rating_count).toLocaleString("en-IN")} ratings)</small>` : ""}` : `<br><small class="muted">no rating shown</small>`}
-        <br><small>${esc(o.product)}</small>
-        ${o.note ? `<br><small class="muted">${esc(o.note)}</small>` : ""}
-        ${renderReviewBlock(o)}
-        <small>${safeUrl(o.url) ? `<a href="${safeUrl(o.url)}" target="_blank" rel="noopener noreferrer">View at ${esc(new URL(o.url).hostname.replace(/^www\./, ""))} ↗</a>` : ""}</small>
-      </div>
-    </div></li>`;
-  }).join("")}</ol>`;
-}
+function renderUnifiedResults() {
+  const d = unifiedState.data;
+  if (!d) return;
 
-function renderOnlineVendors(d) {
-  const status = d.online_status;
-  if (status !== "ok" && status !== "demo") {
-    const msg = `<p class="warn">${esc(d.online_note || "Online vendor search unavailable.")}</p>`;
-    $("#prices").innerHTML = msg;
-    $("#online-ratings").innerHTML = msg;
+  const notes = [];
+  if (d.stores_note) notes.push(`<p class="${d.stores_status === "error" ? "error" : "warn"}">${esc(d.stores_note)}</p>`);
+  if (d.online_note) notes.push(`<p class="${d.online_status === "unavailable" ? "warn" : "warn"}">${esc(d.online_note)}</p>`);
+  $("#unified-notes").innerHTML = notes.join("");
+
+  const fullList = unifiedState.sortMode === "price"
+    ? (d.items_by_price || [])
+    : (d.items_by_rating || []);
+
+  if (!fullList.length) {
+    $("#result-summary").textContent = "0 results";
+    $("#unified-results").innerHTML = `<p class="muted">No matching online or offline vendors found.</p>`;
+    $("#load-more-btn").classList.add("hidden");
     return;
   }
-  const note = d.online_note ? `<p class="warn">${esc(d.online_note)}</p>` : "";
+
+  const limit = Math.min(unifiedState.visibleCount, fullList.length, 50);
+  const slice = fullList.slice(0, limit);
   const prov = PROVIDER_LABELS[d.online_provider] || d.online_provider || "Web Search";
-  const footer = `<p class="muted small">Source: ${esc(prov)}${d.online_searched ? ` · ${d.online_searched} results` : ""}${d.online_dropped ? ` · ${d.online_dropped} unverified dropped` : ""}.</p>`;
-  const byPrice = d.online_by_price || [];
-  const byRating = d.online_by_rating || [];
-  $("#prices").innerHTML = byPrice.length
-    ? note + formatOfferList(byPrice, "price") + footer
-    : note + `<p class="muted">No priced offers found.</p>`;
-  $("#online-ratings").innerHTML = byRating.length
-    ? note + formatOfferList(byRating, "rating") + footer
-    : note + `<p class="muted">No rated offers found.</p>`;
+  const onlineCount = slice.filter((x) => x.vendor_type === "online").length;
+  const offlineCount = slice.filter((x) => x.vendor_type === "offline").length;
+
+  $("#result-summary").textContent = `Showing ${slice.length} of ${fullList.length} (${onlineCount} online, ${offlineCount} offline)`;
+  $("#unified-results").innerHTML = `
+    <ol class="vendor-list unified-list">
+      ${slice.map((item, i) => renderUnifiedItem(item, i, unifiedState.sortMode)).join("")}
+    </ol>
+    <p class="muted small" style="margin:10px 0 0">Online source: ${esc(prov)}${d.online_searched ? ` · ${d.online_searched} shopping results` : ""}.</p>
+  `;
+
+  const moreBtn = $("#load-more-btn");
+  if (limit < fullList.length && limit < 50) {
+    const nextTarget = limit < 20 ? Math.min(20, fullList.length) : Math.min(50, fullList.length);
+    const nextAdd = nextTarget - limit;
+    moreBtn.textContent = `More (+${nextAdd} → show ${nextTarget})`;
+    moreBtn.classList.remove("hidden");
+  } else {
+    moreBtn.classList.add("hidden");
+  }
 }
 
 loadCategories().catch((e) => { $("#category-select").innerHTML = `<option>${esc(e.message)}</option>`; });
