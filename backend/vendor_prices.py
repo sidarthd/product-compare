@@ -47,7 +47,7 @@ CACHE_SECONDS = 6 * 3600
 _cache: dict[str, tuple[float, dict]] = {}
 _img_cache: dict[str, tuple[float, list[str]]] = {}
 _site_review_cache: dict[str, tuple[float, list[dict]]] = {}
-_direct_url_cache: dict[str, tuple[float, str]] = {}
+_direct_url_cache: dict[str, tuple[float, tuple[str, float | None, int | None, str | None]]] = {}
 _page_review_cache: dict[str, tuple[float, tuple[float | None, int | None, list[dict]]]] = {}
 _working_gemini_model: str | None = None
 
@@ -111,6 +111,14 @@ def _short_product_terms(text: str, max_words: int = 5) -> str:
 
 
 _EXCLUDED_REVIEW_DOMAINS = ("amazon.in", "amazon.com", "trustpilot.com", "mouthshut.com")
+_EXCLUDED_LINK_DOMAINS = ("trustpilot.com", "mouthshut.com")
+_SELLER_DOMAINS = {
+    "amazon.in": "amazon.in", "amazon": "amazon.in", "flipkart": "flipkart.com",
+    "croma": "croma.com", "reliance digital": "reliancedigital.in", "vijay sales": "vijaysales.com",
+    "tata cliq": "tatacliq.com", "jiomart": "jiomart.com", "bigbasket": "bigbasket.com",
+    "blinkit": "blinkit.com", "zepto": "zeptonow.com", "nykaa": "nykaa.com",
+    "myntra": "myntra.com", "ajio": "ajio.com", "meesho": "meesho.com", "snapdeal": "snapdeal.com",
+}
 
 
 def _is_google_url(url: str) -> bool:
@@ -120,6 +128,10 @@ def _is_google_url(url: str) -> bool:
 
 def _is_excluded_domain(dom: str) -> bool:
     return any(dom == ex or dom.endswith("." + ex) for ex in _EXCLUDED_REVIEW_DOMAINS)
+
+
+def _is_excluded_link(dom: str) -> bool:
+    return any(dom == ex or dom.endswith("." + ex) for ex in _EXCLUDED_LINK_DOMAINS)
 
 
 def _unwrap_google_redirect(url: str) -> str:
@@ -136,48 +148,58 @@ def _unwrap_google_redirect(url: str) -> str:
     return url
 
 
-async def _resolve_direct_url(offer: Offer, fallback_query: str) -> str:
-    """Replace a Google Search/Shopping URL with the seller's direct product page URL."""
+async def _resolve_direct_url(offer: Offer, fallback_query: str) -> tuple[str, float | None, int | None, str | None]:
+    """Replace a Google Search/Shopping URL with the seller's direct product page URL and snippet rating/review."""
     unwrapped = _unwrap_google_redirect(offer.url)
     if not _is_google_url(unwrapped):
-        return unwrapped
+        return unwrapped, None, None, None
     short_prod = _short_product_terms(offer.product, 7) or _short_product_terms(fallback_query, 6)
     cache_key = f"{offer.seller}|{short_prod}".lower()
     hit = _direct_url_cache.get(cache_key)
     if hit and hit[0] > time.time():
         return hit[1]
     serper_key = os.getenv("SERPER_API_KEY", "")
-    if not serper_key:
-        return unwrapped
     seller_clean = re.sub(r"\s*\(DEMO\)", "", offer.seller or "", flags=re.I).strip()
+    seller_low = seller_clean.lower()
+    known_dom = _SELLER_DOMAINS.get(seller_low) or (seller_low if "." in seller_low and " " not in seller_low else None)
     seller_tokens = [t.lower() for t in re.split(r"[^a-zA-Z0-9]+", seller_clean) if len(t) > 2]
-    q = f'"{seller_clean}" {short_prod} buy price India'.strip()
-    if "." in seller_clean and " " not in seller_clean:
-        q = f"site:{seller_clean.lower()} {short_prod}".strip()
     best = unwrapped
-    try:
-        async with httpx.AsyncClient(timeout=8) as client:
-            r = await client.post(
-                "https://google.serper.dev/search",
-                json={"q": q, "gl": "in", "hl": "en", "num": 5},
-                headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
-            )
-        if r.status_code == 200:
-            organic = r.json().get("organic", [])
-            for it in organic:
-                link = it.get("link") or ""
-                dom = _domain(link)
-                if not link.startswith("https://") or _is_google_url(link) or _is_excluded_domain(dom):
-                    continue
-                if seller_tokens and any(tok in dom for tok in seller_tokens):
-                    best = link
-                    break
-                if best == unwrapped:
-                    best = link
-    except Exception as e:
-        log.debug("Direct URL resolution failed for %s: %s", offer.seller, e)
-    _direct_url_cache[cache_key] = (time.time() + CACHE_SECONDS, best)
-    return best
+    pg_rating: float | None = None
+    pg_count: int | None = None
+    pg_snip: str | None = None
+    if serper_key:
+        q = f"site:{known_dom} {short_prod}".strip() if known_dom else f'"{seller_clean}" {short_prod} buy price India'.strip()
+        try:
+            async with httpx.AsyncClient(timeout=8) as client:
+                r = await client.post(
+                    "https://google.serper.dev/search",
+                    json={"q": q, "gl": "in", "hl": "en", "num": 5},
+                    headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                )
+            if r.status_code == 200:
+                for it in r.json().get("organic", []):
+                    link = it.get("link") or ""
+                    dom = _domain(link)
+                    if not link.startswith("https://") or _is_google_url(link) or _is_excluded_link(dom):
+                        continue
+                    if (known_dom and known_dom in dom) or (seller_tokens and any(tok in dom for tok in seller_tokens)):
+                        best = link
+                        pg_rating = float(it["rating"]) if it.get("rating") is not None else None
+                        pg_count = int(it["ratingCount"]) if it.get("ratingCount") is not None else None
+                        pg_snip = (it.get("snippet") or "").strip() or None
+                        break
+                    if best == unwrapped:
+                        best = link
+                        pg_rating = float(it["rating"]) if it.get("rating") is not None else None
+                        pg_count = int(it["ratingCount"]) if it.get("ratingCount") is not None else None
+                        pg_snip = (it.get("snippet") or "").strip() or None
+        except Exception as e:
+            log.debug("Direct URL resolution failed for %s: %s", offer.seller, e)
+    if _is_google_url(best) and known_dom:
+        best = f"https://www.{known_dom}/search?q={quote_plus(short_prod)}"
+    res = (best, pg_rating, pg_count, pg_snip)
+    _direct_url_cache[cache_key] = (time.time() + CACHE_SECONDS, res)
+    return res
 
 
 def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[float | None, int | None, list[dict]]:
@@ -386,7 +408,8 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         o.url = _unwrap_google_redirect(o.url)
         if not o.url.startswith("https://") or o.price_inr <= 0:
             continue
-        k = (_domain(o.url), round(o.price_inr))
+        dom_key = o.seller.lower() if _is_google_url(o.url) else _domain(o.url)
+        k = (dom_key, round(o.price_inr))
         if k in seen:
             continue
         seen.add(k)
@@ -395,12 +418,12 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         o.score = _rating_score(o.rating, o.rating_count)
         deduped.append(o)
 
-    cand_price = sorted(deduped, key=lambda o: o.price_inr)[:10]
+    cand_price = sorted(deduped, key=lambda o: o.price_inr)[:25]
     cand_rating = sorted(
         deduped,
         key=lambda o: (o.score, o.rating or 0.0, o.rating_count or 0, -o.price_inr),
         reverse=True,
-    )[:10]
+    )[:25]
     candidates: list[Offer] = []
     seen_ids: set[int] = set()
     for o in cand_price + cand_rating:
@@ -409,14 +432,34 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
             candidates.append(o)
 
     if status == "ok" and candidates:
-        google_cands = [o for o in candidates if _is_google_url(o.url)][:10]
+        google_cands = [o for o in candidates if _is_google_url(o.url)][:25]
         if google_cands:
-            resolved = await asyncio.gather(*(_resolve_direct_url(o, fallback_query) for o in google_cands))
-            for o, direct_url in zip(google_cands, resolved):
-                o.url = direct_url
+            sem = asyncio.Semaphore(8)
 
-        page_results = await asyncio.gather(*(_scrape_page_reviews(o.url) for o in candidates))
-        for o, (pg_rating, pg_count, pg_revs) in zip(candidates, page_results):
+            async def _res(off: Offer):
+                async with sem:
+                    return await _resolve_direct_url(off, fallback_query)
+
+            resolved = await asyncio.gather(*(_res(o) for o in google_cands))
+            for o, (direct_url, sn_rating, sn_count, sn_text) in zip(google_cands, resolved):
+                o.url = direct_url
+                if o.rating is None and sn_rating is not None:
+                    o.rating = sn_rating
+                    o.score = _rating_score(o.rating, o.rating_count)
+                if o.rating_count is None and sn_count is not None:
+                    o.rating_count = sn_count
+                    o.score = _rating_score(o.rating, o.rating_count)
+                if sn_text and len(sn_text) >= 15 and o.reviews_analyzed == 0:
+                    _apply_offer_review_analysis(o, [{
+                        "author": f"{o.seller} page",
+                        "rating": o.rating,
+                        "text": sn_text,
+                        "source": _domain(direct_url),
+                    }])
+
+        top_for_scrape = candidates[:16]
+        page_results = await asyncio.gather(*(_scrape_page_reviews(o.url) for o in top_for_scrape))
+        for o, (pg_rating, pg_count, pg_revs) in zip(top_for_scrape, page_results):
             if o.rating is None and pg_rating is not None:
                 o.rating = pg_rating
                 if o.rating_count is None and pg_count is not None:
