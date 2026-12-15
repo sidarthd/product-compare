@@ -130,7 +130,7 @@ async def vendor_stores(category: str = Query(...), subcategory: str = Query(...
 @app.get("/api/vendors/prices")
 async def vendor_prices_(category: str = Query(...), subcategory: str = Query(...),
                          city: str | None = Query(None), specs: str | None = Query(None),
-                         n: int = Query(40, ge=1, le=60)):
+                         n: int = Query(50, ge=1, le=60)):
     """Online vendors (both price-wise and ratings/reviews-wise) via Google/web search."""
     cat = _category(category, subcategory)
     clean_specs = " ".join((specs or "").split())
@@ -147,7 +147,7 @@ async def vendor_top(category: str = Query(...), subcategory: str = Query(...),
     product_query = f"{subcategory} {clean_specs}".strip() if clean_specs else subcategory
     stores_res, prices_res = await asyncio.gather(
         vendor_stores(category=category, subcategory=subcategory, city=city, specs=clean_specs or None, n=20),
-        vendor_prices_(category=category, subcategory=subcategory, city=city, specs=clean_specs or None, n=40),
+        vendor_prices_(category=category, subcategory=subcategory, city=city, specs=clean_specs or None, n=50),
     )
     stores = stores_res.get("stores", [])
     by_price = prices_res.get("top_by_price", prices_res.get("offers", []))

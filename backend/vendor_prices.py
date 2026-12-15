@@ -25,7 +25,7 @@ import os
 import random
 import re
 import time
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
 from pydantic import BaseModel, Field
@@ -47,6 +47,8 @@ CACHE_SECONDS = 6 * 3600
 _cache: dict[str, tuple[float, dict]] = {}
 _img_cache: dict[str, tuple[float, list[str]]] = {}
 _site_review_cache: dict[str, tuple[float, list[dict]]] = {}
+_direct_url_cache: dict[str, tuple[float, str]] = {}
+_page_review_cache: dict[str, tuple[float, tuple[float | None, int | None, list[dict]]]] = {}
 _working_gemini_model: str | None = None
 
 
@@ -106,6 +108,181 @@ def _parse_inr(val) -> float | None:
 def _short_product_terms(text: str, max_words: int = 5) -> str:
     words = [w for w in re.split(r"\s+", text or "") if len(w) > 1 and w.isalnum()]
     return " ".join(words[:max_words])
+
+
+_EXCLUDED_REVIEW_DOMAINS = ("amazon.in", "amazon.com", "trustpilot.com", "mouthshut.com")
+
+
+def _is_google_url(url: str) -> bool:
+    dom = _domain(url)
+    return dom == "google.com" or dom.startswith("google.") or dom.endswith(".google.com") or ".google." in dom
+
+
+def _is_excluded_domain(dom: str) -> bool:
+    return any(dom == ex or dom.endswith("." + ex) for ex in _EXCLUDED_REVIEW_DOMAINS)
+
+
+def _unwrap_google_redirect(url: str) -> str:
+    if not url or not _is_google_url(url):
+        return url
+    try:
+        qs = parse_qs(urlparse(url).query)
+        for param in ("q", "url", "adurl"):
+            vals = qs.get(param)
+            if vals and vals[0].startswith("https://") and not _is_google_url(vals[0]):
+                return vals[0]
+    except Exception:
+        pass
+    return url
+
+
+async def _resolve_direct_url(offer: Offer, fallback_query: str) -> str:
+    """Replace a Google Search/Shopping URL with the seller's direct product page URL."""
+    unwrapped = _unwrap_google_redirect(offer.url)
+    if not _is_google_url(unwrapped):
+        return unwrapped
+    short_prod = _short_product_terms(offer.product, 7) or _short_product_terms(fallback_query, 6)
+    cache_key = f"{offer.seller}|{short_prod}".lower()
+    hit = _direct_url_cache.get(cache_key)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    serper_key = os.getenv("SERPER_API_KEY", "")
+    if not serper_key:
+        return unwrapped
+    seller_clean = re.sub(r"\s*\(DEMO\)", "", offer.seller or "", flags=re.I).strip()
+    seller_tokens = [t.lower() for t in re.split(r"[^a-zA-Z0-9]+", seller_clean) if len(t) > 2]
+    q = f'"{seller_clean}" {short_prod} buy price India'.strip()
+    if "." in seller_clean and " " not in seller_clean:
+        q = f"site:{seller_clean.lower()} {short_prod}".strip()
+    best = unwrapped
+    try:
+        async with httpx.AsyncClient(timeout=8) as client:
+            r = await client.post(
+                "https://google.serper.dev/search",
+                json={"q": q, "gl": "in", "hl": "en", "num": 5},
+                headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+            )
+        if r.status_code == 200:
+            organic = r.json().get("organic", [])
+            for it in organic:
+                link = it.get("link") or ""
+                dom = _domain(link)
+                if not link.startswith("https://") or _is_google_url(link) or _is_excluded_domain(dom):
+                    continue
+                if seller_tokens and any(tok in dom for tok in seller_tokens):
+                    best = link
+                    break
+                if best == unwrapped:
+                    best = link
+    except Exception as e:
+        log.debug("Direct URL resolution failed for %s: %s", offer.seller, e)
+    _direct_url_cache[cache_key] = (time.time() + CACHE_SECONDS, best)
+    return best
+
+
+def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[float | None, int | None, list[dict]]:
+    """Extract aggregateRating and customer reviews from JSON-LD or HTML microdata on a product page."""
+    page_rating: float | None = None
+    page_count: int | None = None
+    reviews: list[dict] = []
+
+    def _walk(node):
+        nonlocal page_rating, page_count
+        if isinstance(node, list):
+            for x in node:
+                _walk(x)
+            return
+        if not isinstance(node, dict):
+            return
+        agg = node.get("aggregateRating")
+        if isinstance(agg, dict):
+            try:
+                rv = float(agg.get("ratingValue"))
+                if 0.5 <= rv <= 5.0 and page_rating is None:
+                    page_rating = round(rv, 1)
+            except (TypeError, ValueError):
+                pass
+            for ck in ("ratingCount", "reviewCount"):
+                if page_count is None and agg.get(ck) is not None:
+                    try:
+                        page_count = int(re.sub(r"[^\d]", "", str(agg.get(ck))) or 0) or None
+                    except ValueError:
+                        pass
+        revs = node.get("review")
+        if isinstance(revs, dict):
+            revs = [revs]
+        if isinstance(revs, list):
+            for rv in revs:
+                if not isinstance(rv, dict):
+                    continue
+                txt = " ".join(str(rv.get("reviewBody") or rv.get("description") or "").split())
+                if len(txt) < 12:
+                    continue
+                auth = rv.get("author")
+                author_name = auth.get("name") if isinstance(auth, dict) else (str(auth) if auth else "Verified Buyer")
+                r_val = None
+                rr = rv.get("reviewRating")
+                if isinstance(rr, dict) and rr.get("ratingValue") is not None:
+                    try:
+                        val = float(rr.get("ratingValue"))
+                        if 0.5 <= val <= 5.0:
+                            r_val = val
+                    except (TypeError, ValueError):
+                        pass
+                reviews.append({
+                    "author": (author_name or "Verified Buyer")[:50],
+                    "rating": r_val,
+                    "text": txt,
+                    "date": str(rv.get("datePublished") or "")[:24] or None,
+                    "source": source_domain,
+                })
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                _walk(v)
+
+    for raw_json in re.findall(r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>', html, flags=re.I | re.S):
+        try:
+            parsed = json.loads(raw_json.strip())
+            _walk(parsed)
+        except Exception:
+            continue
+
+    if not reviews:
+        for m in re.findall(r'itemprop=["\']reviewBody["\'][^>]*>(.*?)</', html, flags=re.I | re.S)[:5]:
+            clean = " ".join(re.sub(r"<[^>]+>", " ", m).split())
+            if len(clean) >= 15:
+                reviews.append({
+                    "author": "Customer",
+                    "rating": None,
+                    "text": clean,
+                    "source": source_domain,
+                })
+    return page_rating, page_count, reviews[:6]
+
+
+async def _scrape_page_reviews(url: str) -> tuple[float | None, int | None, list[dict]]:
+    """Fetch a vendor's product page and pull its rating and customer reviews."""
+    dom = _domain(url)
+    if not url.startswith("https://") or _is_google_url(url) or _is_excluded_domain(dom):
+        return None, None, []
+    hit = _page_review_cache.get(url)
+    if hit and hit[0] > time.time():
+        return hit[1]
+    res: tuple[float | None, int | None, list[dict]] = (None, None, [])
+    try:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept-Language": "en-IN,en;q=0.9",
+        }
+        async with httpx.AsyncClient(timeout=5, follow_redirects=True, headers=headers) as client:
+            r = await client.get(url)
+        ctype = (r.headers.get("content-type") or "").lower()
+        if r.status_code == 200 and ("html" in ctype or not ctype):
+            res = _extract_page_ratings_and_reviews(r.text[:400_000], _domain(str(r.url)) or dom)
+    except Exception as e:
+        log.debug("Page review fetch failed for %s: %s", dom, e)
+    _page_review_cache[url] = (time.time() + CACHE_SECONDS, res)
+    return res
 
 
 async def _fetch_website_reviews(offer: Offer, fallback_query: str) -> list[dict]:
@@ -206,6 +383,7 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
     deduped: list[Offer] = []
     seen: set[tuple[str, int]] = set()
     for o in raw_offers:
+        o.url = _unwrap_google_redirect(o.url)
         if not o.url.startswith("https://") or o.price_inr <= 0:
             continue
         k = (_domain(o.url), round(o.price_inr))
@@ -230,13 +408,35 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
             seen_ids.add(id(o))
             candidates.append(o)
 
-    # Only fetch & compare website reviews when two or more candidates share the same rating or average rating.
+    if status == "ok" and candidates:
+        google_cands = [o for o in candidates if _is_google_url(o.url)][:10]
+        if google_cands:
+            resolved = await asyncio.gather(*(_resolve_direct_url(o, fallback_query) for o in google_cands))
+            for o, direct_url in zip(google_cands, resolved):
+                o.url = direct_url
+
+        page_results = await asyncio.gather(*(_scrape_page_reviews(o.url) for o in candidates))
+        for o, (pg_rating, pg_count, pg_revs) in zip(candidates, page_results):
+            if o.rating is None and pg_rating is not None:
+                o.rating = pg_rating
+                if o.rating_count is None and pg_count is not None:
+                    o.rating_count = pg_count
+                o.score = _rating_score(o.rating, o.rating_count)
+            elif o.rating_count is None and pg_count is not None:
+                o.rating_count = pg_count
+                o.score = _rating_score(o.rating, o.rating_count)
+            if pg_revs:
+                _apply_offer_review_analysis(o, pg_revs)
+
+    # Fall back to Google site search for tied candidates whose product page didn't expose reviews directly.
     score_counts = Counter(o.score for o in candidates if o.score > 0)
     rating_counts = Counter(round(o.rating, 2) for o in candidates if o.rating is not None)
     tied_offers = [
         o for o in candidates
-        if (o.score > 0 and score_counts[o.score] > 1)
-        or (o.rating is not None and rating_counts[round(o.rating, 2)] > 1)
+        if o.reviews_analyzed == 0 and (
+            (o.score > 0 and score_counts[o.score] > 1)
+            or (o.rating is not None and rating_counts[round(o.rating, 2)] > 1)
+        )
     ][:8]
     if status == "ok" and tied_offers:
         rev_lists = await asyncio.gather(*(_fetch_website_reviews(o, fallback_query) for o in tied_offers))
@@ -352,7 +552,7 @@ async def _search_gemini(subcategory: str, category: str, city: str | None, n: i
 async def _search_serper(subcategory: str, category: str, city: str | None, n: int) -> dict:
     api_key = os.getenv("SERPER_API_KEY", "")
     q = f"{subcategory} price India"
-    payload = {"q": q, "gl": "in", "hl": "en", "num": 40}
+    payload = {"q": q, "gl": "in", "hl": "en", "num": 50}
     if city:
         payload["location"] = f"{city}, India"
     async with httpx.AsyncClient(timeout=15) as client:
@@ -424,7 +624,7 @@ async def _search_serpapi(subcategory: str, category: str, city: str | None, n: 
     return await _enrich_and_finalize(offers, "serpapi", len(items), 0, n, subcategory)
 
 
-def demo_offers(subcategory: str, category: str, city: str | None, n: int = 40) -> dict:
+def demo_offers(subcategory: str, category: str, city: str | None, n: int = 50) -> dict:
     """Fictional DEMO online vendors (with both prices and ratings) when no search API key is set."""
     seed = int(hashlib.sha256(f"{category}|{subcategory}".encode()).hexdigest()[:12], 16)
     rng = random.Random(seed)
@@ -443,7 +643,7 @@ def demo_offers(subcategory: str, category: str, city: str | None, n: int = 40) 
         ("Good quality and value for money, smooth installation.", 4),
         ("Product works great though delivery took an extra day.", 4),
     ]
-    variants = ["Standard Edition", "Pro Series", "Value Pack", "2026 Model", "Plus Edition", "Smart Edition"]
+    variants = ["Standard Edition", "Pro Series", "Value Pack", "2026 Model", "Plus Edition", "Smart Edition", "Classic Edition", "Essential Pack"]
     base_price = rng.choice([2499, 4999, 9999, 15999, 24999, 39999, 54999])
     offers: list[Offer] = []
     for v in variants:
@@ -584,7 +784,7 @@ async def _fill_missing_images(result: dict, fallback_query: str, category: str 
             o["image"] = picked
 
 
-async def find_prices(subcategory: str, category: str, city: str | None, n: int = 40) -> dict:
+async def find_prices(subcategory: str, category: str, city: str | None, n: int = 50) -> dict:
     key = f"{category}|{subcategory}|{city or ''}|{n}".lower()
     hit = _cache.get(key)
     if hit and hit[0] > time.time():
