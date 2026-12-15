@@ -118,6 +118,17 @@ _SELLER_DOMAINS = {
     "tata cliq": "tatacliq.com", "jiomart": "jiomart.com", "bigbasket": "bigbasket.com",
     "blinkit": "blinkit.com", "zepto": "zeptonow.com", "nykaa": "nykaa.com",
     "myntra": "myntra.com", "ajio": "ajio.com", "meesho": "meesho.com", "snapdeal": "snapdeal.com",
+    "purplle": "purplle.com", "tira": "tirabeauty.com", "sephora": "sephora.in",
+    "the body shop": "thebodyshop.in", "bath & body works": "bathandbodyworks.in",
+    "plum": "plumgoodness.com", "plum goodness": "plumgoodness.com",
+    "mcaffeine": "mcaffeine.com", "mamaearth": "mamaearth.in", "minimalist": "beminimalist.co",
+    "dot & key": "dotandkey.com", "forest essentials": "forestessentialsindia.com",
+    "kama ayurveda": "kamaayurveda.in", "nivea": "nivea.in", "biotique": "biotique.com",
+    "1mg": "1mg.com", "tata 1mg": "1mg.com", "pharmeasy": "pharmeasy.in",
+    "netmeds": "netmeds.com", "apollo pharmacy": "apollopharmacy.in",
+    "healthkart": "healthkart.com", "firstcry": "firstcry.com", "lenskart": "lenskart.com",
+    "decathlon": "decathlon.in", "ikea": "ikea.com", "pepperfry": "pepperfry.com",
+    "shoppers stop": "shoppersstop.com", "dmart": "dmart.in",
 }
 
 
@@ -168,31 +179,39 @@ async def _resolve_direct_url(offer: Offer, fallback_query: str) -> tuple[str, f
     pg_count: int | None = None
     pg_snip: str | None = None
     if serper_key:
-        q = f"site:{known_dom} {short_prod}".strip() if known_dom else f'"{seller_clean}" {short_prod} buy price India'.strip()
+        queries = (
+            [f"site:{known_dom} {short_prod}".strip(), f"{known_dom} {short_prod}".strip()]
+            if known_dom
+            else [f'"{seller_clean}" {short_prod} India'.strip(), f"{seller_clean} {short_prod}".strip(), f"{seller_clean} India official".strip()]
+        )
         try:
             async with httpx.AsyncClient(timeout=8) as client:
-                r = await client.post(
-                    "https://google.serper.dev/search",
-                    json={"q": q, "gl": "in", "hl": "en", "num": 5},
-                    headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
-                )
-            if r.status_code == 200:
-                for it in r.json().get("organic", []):
-                    link = it.get("link") or ""
-                    dom = _domain(link)
-                    if not link.startswith("https://") or _is_google_url(link) or _is_excluded_link(dom):
+                for q in queries:
+                    r = await client.post(
+                        "https://google.serper.dev/search",
+                        json={"q": q, "gl": "in", "hl": "en", "num": 5},
+                        headers={"X-API-KEY": serper_key, "Content-Type": "application/json"},
+                    )
+                    if r.status_code != 200:
                         continue
-                    if (known_dom and known_dom in dom) or (seller_tokens and any(tok in dom for tok in seller_tokens)):
-                        best = link
-                        pg_rating = float(it["rating"]) if it.get("rating") is not None else None
-                        pg_count = int(it["ratingCount"]) if it.get("ratingCount") is not None else None
-                        pg_snip = (it.get("snippet") or "").strip() or None
+                    for it in r.json().get("organic", []):
+                        link = it.get("link") or ""
+                        dom = _domain(link)
+                        if not link.startswith("https://") or _is_google_url(link) or _is_excluded_link(dom):
+                            continue
+                        if (known_dom and known_dom in dom) or (seller_tokens and any(tok in dom for tok in seller_tokens)):
+                            best = link
+                            pg_rating = float(it["rating"]) if it.get("rating") is not None else None
+                            pg_count = int(it["ratingCount"]) if it.get("ratingCount") is not None else None
+                            pg_snip = (it.get("snippet") or "").strip() or None
+                            break
+                        if best == unwrapped:
+                            best = link
+                            pg_rating = float(it["rating"]) if it.get("rating") is not None else None
+                            pg_count = int(it["ratingCount"]) if it.get("ratingCount") is not None else None
+                            pg_snip = (it.get("snippet") or "").strip() or None
+                    if not _is_google_url(best):
                         break
-                    if best == unwrapped:
-                        best = link
-                        pg_rating = float(it["rating"]) if it.get("rating") is not None else None
-                        pg_count = int(it["ratingCount"]) if it.get("ratingCount") is not None else None
-                        pg_snip = (it.get("snippet") or "").strip() or None
         except Exception as e:
             log.debug("Direct URL resolution failed for %s: %s", offer.seller, e)
     if _is_google_url(best) and known_dom:
@@ -418,12 +437,12 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         o.score = _rating_score(o.rating, o.rating_count)
         deduped.append(o)
 
-    cand_price = sorted(deduped, key=lambda o: o.price_inr)[:25]
+    cand_price = sorted(deduped, key=lambda o: o.price_inr)[:n]
     cand_rating = sorted(
         deduped,
         key=lambda o: (o.score, o.rating or 0.0, o.rating_count or 0, -o.price_inr),
         reverse=True,
-    )[:25]
+    )[:n]
     candidates: list[Offer] = []
     seen_ids: set[int] = set()
     for o in cand_price + cand_rating:
@@ -432,7 +451,7 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
             candidates.append(o)
 
     if status == "ok" and candidates:
-        google_cands = [o for o in candidates if _is_google_url(o.url)][:25]
+        google_cands = [o for o in candidates if _is_google_url(o.url)]
         if google_cands:
             sem = asyncio.Semaphore(8)
 
@@ -486,9 +505,10 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         for o, raw_revs in zip(tied_offers, rev_lists):
             _apply_offer_review_analysis(o, raw_revs)
 
-    by_price = sorted(deduped, key=lambda o: (o.price_inr, -o.score))[:n]
+    direct_offers = [o for o in deduped if not _is_google_url(o.url)]
+    by_price = sorted(direct_offers, key=lambda o: (o.price_inr, -o.score))[:n]
     by_rating = sorted(
-        deduped,
+        direct_offers,
         key=lambda o: (o.score, o.rating or 0.0, o.rating_count or 0, -o.price_inr),
         reverse=True,
     )[:n]

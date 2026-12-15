@@ -297,10 +297,11 @@ function renderUnifiedItem(item, idx, mode) {
        ${item.rating_count != null ? `<small class="muted">(${Number(item.rating_count).toLocaleString("en-IN")} ${item.demo ? "ratings, DEMO" : "ratings"})</small>` : ""}`
     : `<small class="muted">No rating shown</small>`;
 
-  const googleFallback = `https://www.google.com/search?q=${encodeURIComponent([item.product, item.seller].filter(Boolean).join(" "))}`;
+  const isGoogleUrl = (u) => /^https:\/\/([^/]*\.)?google\./i.test(u || "");
+  const rawUrl = safeUrl(item.url);
   const detailsUrl = isOffline
-    ? (safeUrl(item.website) || safeUrl(item.maps_url) || googleFallback)
-    : (safeUrl(item.url) || googleFallback);
+    ? (safeUrl(item.website) || safeUrl(item.maps_url))
+    : (rawUrl && !isGoogleUrl(rawUrl) ? rawUrl : null);
 
   return `
     <li><div class="vendor-row">
@@ -317,7 +318,7 @@ function renderUnifiedItem(item, idx, mode) {
           : `<small>${esc(item.product)}</small>${item.note ? `<br><small class="muted">${esc(item.note)}</small>` : ""}`
         }
         ${renderReviewBlock(item)}
-        <div class="vendor-actions"><a class="details-link" href="${detailsUrl}" target="_blank" rel="noopener noreferrer">Show details ↗</a></div>
+        ${detailsUrl ? `<div class="vendor-actions"><a class="details-link" href="${detailsUrl}" target="_blank" rel="noopener noreferrer">Show details ↗</a></div>` : ""}
       </div>
     </div></li>`;
 }
