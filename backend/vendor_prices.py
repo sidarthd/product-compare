@@ -47,8 +47,8 @@ CACHE_SECONDS = 6 * 3600
 _cache: dict[str, tuple[float, dict]] = {}
 _img_cache: dict[str, tuple[float, list[str]]] = {}
 _site_review_cache: dict[str, tuple[float, list[dict]]] = {}
-_direct_url_cache: dict[str, tuple[float, tuple[str, float | None, int | None, str | None]]] = {}
-_page_review_cache: dict[str, tuple[float, tuple[float | None, int | None, list[dict]]]] = {}
+_direct_url_cache: dict[str, tuple[float, tuple[str, float | None, int | None, str | None, float | None]]] = {}
+_page_review_cache: dict[str, tuple[float, tuple[float | None, float | None, int | None, list[dict]]]] = {}
 _store_price_cache: dict[str, tuple[float, float | None]] = {}
 _working_gemini_model: str | None = None
 
@@ -160,11 +160,11 @@ def _unwrap_google_redirect(url: str) -> str:
     return url
 
 
-async def _resolve_direct_url(offer: Offer, fallback_query: str) -> tuple[str, float | None, int | None, str | None]:
-    """Replace a Google Search/Shopping URL with the seller's direct product page URL and snippet rating/review."""
+async def _resolve_direct_url(offer: Offer, fallback_query: str) -> tuple[str, float | None, int | None, str | None, float | None]:
+    """Replace a Google Search/Shopping URL with the seller's direct product page URL, price, and snippet rating/review."""
     unwrapped = _unwrap_google_redirect(offer.url)
     if not _is_google_url(unwrapped):
-        return unwrapped, None, None, None
+        return unwrapped, None, None, None, None
     short_prod = _short_product_terms(offer.product, 7) or _short_product_terms(fallback_query, 6)
     cache_key = f"{offer.seller}|{short_prod}".lower()
     hit = _direct_url_cache.get(cache_key)
@@ -179,6 +179,7 @@ async def _resolve_direct_url(offer: Offer, fallback_query: str) -> tuple[str, f
     pg_rating: float | None = None
     pg_count: int | None = None
     pg_snip: str | None = None
+    pg_price: float | None = None
     if serper_key:
         queries = (
             [f"site:{known_dom} {short_prod}".strip(), f"{known_dom} {short_prod}".strip()]
@@ -205,37 +206,58 @@ async def _resolve_direct_url(offer: Offer, fallback_query: str) -> tuple[str, f
                             pg_rating = float(it["rating"]) if it.get("rating") is not None else None
                             pg_count = int(it["ratingCount"]) if it.get("ratingCount") is not None else None
                             pg_snip = (it.get("snippet") or "").strip() or None
+                            pg_price = _parse_inr(it.get("price")) or _extract_rupee_price(
+                                pg_snip or "", offer.price_inr * 0.25 if offer.price_inr else None, offer.price_inr * 4.0 if offer.price_inr else None
+                            )
                             break
                         if best == unwrapped:
                             best = link
                             pg_rating = float(it["rating"]) if it.get("rating") is not None else None
                             pg_count = int(it["ratingCount"]) if it.get("ratingCount") is not None else None
                             pg_snip = (it.get("snippet") or "").strip() or None
+                            pg_price = _parse_inr(it.get("price")) or _extract_rupee_price(
+                                pg_snip or "", offer.price_inr * 0.25 if offer.price_inr else None, offer.price_inr * 4.0 if offer.price_inr else None
+                            )
                     if not _is_google_url(best):
                         break
         except Exception as e:
             log.debug("Direct URL resolution failed for %s: %s", offer.seller, e)
     if _is_google_url(best) and known_dom:
         best = f"https://www.{known_dom}/search?q={quote_plus(short_prod)}"
-    res = (best, pg_rating, pg_count, pg_snip)
+    res = (best, pg_rating, pg_count, pg_snip, pg_price)
     _direct_url_cache[cache_key] = (time.time() + CACHE_SECONDS, res)
     return res
 
 
-def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[float | None, int | None, list[dict]]:
-    """Extract aggregateRating and customer reviews from JSON-LD or HTML microdata on a product page."""
+def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[float | None, float | None, int | None, list[dict]]:
+    """Extract live price, aggregateRating, and customer reviews from JSON-LD or HTML microdata on a product page."""
+    page_price: float | None = None
     page_rating: float | None = None
     page_count: int | None = None
     reviews: list[dict] = []
 
     def _walk(node):
-        nonlocal page_rating, page_count
+        nonlocal page_price, page_rating, page_count
         if isinstance(node, list):
             for x in node:
                 _walk(x)
             return
         if not isinstance(node, dict):
             return
+        offers = node.get("offers")
+        if isinstance(offers, dict):
+            offers = [offers]
+        if isinstance(offers, list) and page_price is None:
+            for off in offers:
+                if not isinstance(off, dict):
+                    continue
+                curr = str(off.get("priceCurrency") or "INR").upper()
+                if curr and curr != "INR":
+                    continue
+                p = _parse_inr(off.get("price") or off.get("lowPrice"))
+                if p is not None and p >= 10:
+                    page_price = p
+                    break
         agg = node.get("aggregateRating")
         if isinstance(agg, dict):
             try:
@@ -289,6 +311,19 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
         except Exception:
             continue
 
+    if page_price is None:
+        for pat in (
+            r'<meta[^>]+property=["\'](?:product|og):price:amount["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\'](?:product|og):price:amount["\']',
+            r'itemprop=["\']price["\'][^>]+content=["\']([^"\']+)["\']',
+        ):
+            m = re.search(pat, html, flags=re.I)
+            if m:
+                p = _parse_inr(m.group(1))
+                if p is not None and p >= 10:
+                    page_price = p
+                    break
+
     if not reviews:
         for m in re.findall(r'itemprop=["\']reviewBody["\'][^>]*>(.*?)</', html, flags=re.I | re.S)[:5]:
             clean = " ".join(re.sub(r"<[^>]+>", " ", m).split())
@@ -299,18 +334,18 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
                     "text": clean,
                     "source": source_domain,
                 })
-    return page_rating, page_count, reviews[:6]
+    return page_price, page_rating, page_count, reviews[:6]
 
 
-async def _scrape_page_reviews(url: str) -> tuple[float | None, int | None, list[dict]]:
-    """Fetch a vendor's product page and pull its rating and customer reviews."""
+async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, int | None, list[dict]]:
+    """Fetch a vendor's product page and pull its live price, rating, and customer reviews."""
     dom = _domain(url)
     if not url.startswith("https://") or _is_google_url(url) or _is_excluded_domain(dom):
-        return None, None, []
+        return None, None, None, []
     hit = _page_review_cache.get(url)
     if hit and hit[0] > time.time():
         return hit[1]
-    res: tuple[float | None, int | None, list[dict]] = (None, None, [])
+    res: tuple[float | None, float | None, int | None, list[dict]] = (None, None, None, [])
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -461,8 +496,10 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
                     return await _resolve_direct_url(off, fallback_query)
 
             resolved = await asyncio.gather(*(_res(o) for o in google_cands))
-            for o, (direct_url, sn_rating, sn_count, sn_text) in zip(google_cands, resolved):
+            for o, (direct_url, sn_rating, sn_count, sn_text, sn_price) in zip(google_cands, resolved):
                 o.url = direct_url
+                if sn_price is not None and sn_price >= 10:
+                    o.price_inr = sn_price
                 if o.rating is None and sn_rating is not None:
                     o.rating = sn_rating
                     o.score = _rating_score(o.rating, o.rating_count)
@@ -477,9 +514,17 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
                         "source": _domain(direct_url),
                     }])
 
-        top_for_scrape = candidates[:16]
-        page_results = await asyncio.gather(*(_scrape_page_reviews(o.url) for o in top_for_scrape))
-        for o, (pg_rating, pg_count, pg_revs) in zip(top_for_scrape, page_results):
+        top_for_scrape = candidates[:25]
+        sem_scrape = asyncio.Semaphore(10)
+
+        async def _scrape_one(url: str):
+            async with sem_scrape:
+                return await _scrape_page_reviews(url)
+
+        page_results = await asyncio.gather(*(_scrape_one(o.url) for o in top_for_scrape))
+        for o, (pg_price, pg_rating, pg_count, pg_revs) in zip(top_for_scrape, page_results):
+            if pg_price is not None and pg_price >= 10:
+                o.price_inr = pg_price
             if o.rating is None and pg_rating is not None:
                 o.rating = pg_rating
                 if o.rating_count is None and pg_count is not None:
