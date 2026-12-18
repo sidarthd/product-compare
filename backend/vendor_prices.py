@@ -329,6 +329,9 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
             rc_parsed: int | None = None
             try:
                 rv = float(agg.get("ratingValue"))
+                best_r = float(agg.get("bestRating") or 5.0)
+                if best_r > 5.0 and rv <= best_r:
+                    rv = (rv / best_r) * 5.0
                 if 0.5 <= rv <= 5.0:
                     rv_parsed = round(rv, 1)
             except (TypeError, ValueError):
@@ -394,9 +397,46 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
     page_rating: float | None = None
     page_count: int | None = None
     if product_ratings:
-        page_rating, page_count = product_ratings[0]
+        with_count = [x for x in product_ratings if x[1] is not None]
+        page_rating, page_count = (with_count[0] if with_count else product_ratings[0])
     elif fallback_ratings:
-        page_rating, page_count = fallback_ratings[0]
+        with_count = [x for x in fallback_ratings if x[1] is not None]
+        page_rating, page_count = (with_count[0] if with_count else fallback_ratings[0])
+
+    # Check HTML microdata (itemprop="aggregateRating") when JSON-LD didn't provide a rating.
+    if page_rating is None or page_count is None:
+        agg_blocks = re.findall(r'itemprop=["\']aggregateRating["\'][^>]*>(.{0,600})', html, flags=re.I | re.S)
+        search_scope = agg_blocks[0] if agg_blocks else html
+        if page_rating is None:
+            for pat in (
+                r'itemprop=["\']ratingValue["\'][^>]+content=["\']([^"\']+)["\']',
+                r'content=["\']([^"\']+)["\'][^>]+itemprop=["\']ratingValue["\']',
+                r'itemprop=["\']ratingValue["\'][^>]*>\s*(\d(?:\.\d{1,2})?)\s*<',
+            ):
+                m = re.search(pat, search_scope, flags=re.I)
+                if m:
+                    try:
+                        rv = float(m.group(1))
+                        if 0.5 <= rv <= 5.0:
+                            page_rating = round(rv, 1)
+                            break
+                    except ValueError:
+                        pass
+        if page_count is None:
+            for pat in (
+                r'itemprop=["\'](?:ratingCount|reviewCount)["\'][^>]+content=["\']([^"\']+)["\']',
+                r'content=["\']([^"\']+)["\'][^>]+itemprop=["\'](?:ratingCount|reviewCount)["\']',
+                r'itemprop=["\'](?:ratingCount|reviewCount)["\'][^>]*>\s*([\d,]+)\s*<',
+            ):
+                m = re.search(pat, search_scope, flags=re.I)
+                if m:
+                    try:
+                        c = int(m.group(1).replace(",", ""))
+                        if c > 0:
+                            page_count = c
+                            break
+                    except ValueError:
+                        pass
 
     if page_price is None:
         meta_prices: list[float] = []
@@ -426,35 +466,46 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
             try:
                 next_json = json.loads(next_m.group(1).strip())
                 next_discount_prices: list[float] = []
+                next_ratings_with_count: list[tuple[float, int]] = []
+                next_ratings_only: list[float] = []
+                review_item_keys = {"reviewBody", "comment", "reviewerName", "userName", "author", "reviewText"}
 
                 def _walk_next(node):
-                    nonlocal page_rating, page_count
+                    nonlocal page_count
                     if isinstance(node, list):
-                        for x in node[:40]:
+                        for x in node[:20]:
                             _walk_next(x)
                         return
                     if not isinstance(node, dict):
                         return
-                    if page_rating is None:
-                        for rk in ("averageRating", "avgRating", "ratingValue", "overallRating", "productRating"):
+                    if not review_item_keys.intersection(node.keys()):
+                        rk_val: float | None = None
+                        for rk in ("averageRating", "avgRating", "overallRating", "productRating", "ratingValue"):
                             if node.get(rk) is not None:
                                 try:
                                     rv = float(node[rk])
                                     if 0.5 <= rv <= 5.0:
-                                        page_rating = round(rv, 1)
+                                        rk_val = round(rv, 1)
                                         break
                                 except (TypeError, ValueError):
                                     pass
-                    if page_count is None:
+                        ck_val: int | None = None
                         for ck in ("reviewCount", "ratingCount", "totalReviews", "numReviews", "totalRatings"):
                             if node.get(ck) is not None:
                                 try:
                                     c = int(re.sub(r"[^\d]", "", str(node[ck])) or 0)
                                     if c > 0:
-                                        page_count = c
+                                        ck_val = c
                                         break
                                 except ValueError:
                                     pass
+                        if rk_val is not None:
+                            if ck_val is not None:
+                                next_ratings_with_count.append((rk_val, ck_val))
+                            else:
+                                next_ratings_only.append(rk_val)
+                        elif ck_val is not None and page_count is None:
+                            page_count = ck_val
                     if page_price is None:
                         for pk in ("discountedPrice", "salePrice", "offerPrice", "finalPrice", "sellingPrice"):
                             if node.get(pk) is not None:
@@ -466,6 +517,11 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
                             _walk_next(v)
 
                 _walk_next(next_json)
+                if page_rating is None:
+                    if next_ratings_with_count:
+                        page_rating, page_count = next_ratings_with_count[0]
+                    elif next_ratings_only:
+                        page_rating = next_ratings_only[0]
                 if page_price is None and next_discount_prices:
                     page_price = min(next_discount_prices)
             except Exception:
@@ -473,7 +529,15 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
 
     # Check common review widget HTML attributes (Judge.me, Yotpo, Okendo, Stamped) when ratings are still missing.
     if page_rating is None:
-        m = re.search(r'data-(?:average-rating|rating|score)=["\'](\d(?:\.\d{1,2})?)["\']', html, flags=re.I)
+        m = re.search(r'data-average-rating=["\'](\d(?:\.\d{1,2})?)["\']', html, flags=re.I)
+        if not m:
+            widget_m = re.search(
+                r'class=["\'][^"\']*(?:jdgm-prev-badge|jdgm-rev-widg__summary-stars|yotpo-bottomline|aggregate-rating|rating-summary)[^"\']*["\'][^>]*',
+                html,
+                flags=re.I,
+            )
+            if widget_m:
+                m = re.search(r'data-(?:score|rating)=["\'](\d(?:\.\d{1,2})?)["\']', widget_m.group(0), flags=re.I)
         if m:
             try:
                 rv = float(m.group(1))
@@ -522,7 +586,15 @@ async def _try_shopify_price(client: httpx.AsyncClient, url: str) -> float | Non
         if r.status_code == 200 and "json" in (r.headers.get("content-type") or "").lower():
             prod = r.json().get("product") or {}
             variants = prod.get("variants") or []
-            # In Shopify, `price` is the selling (after-discount) price; `compare_at_price` is before discount.
+            # If the link pins a specific Shopify ?variant=<id>, match that exact variant's after-discount price.
+            qs_variant = (parse_qs(parsed.query).get("variant") or [None])[0]
+            if qs_variant:
+                for v in variants:
+                    if str(v.get("id")) == str(qs_variant):
+                        vp = _parse_inr(v.get("price"))
+                        if vp is not None and vp >= 10:
+                            return vp
+            # Otherwise pick the lowest selling (after-discount) price, ignoring compare_at_price.
             avail_prices: list[float] = []
             all_prices: list[float] = []
             for v in variants:
@@ -566,7 +638,7 @@ async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, in
             if r.status_code == 200 and ("html" in ctype or not ctype):
                 final_url = str(r.url)
                 final_dom = _domain(final_url) or dom
-                pg_price, pg_rating, pg_count, pg_revs = _extract_page_ratings_and_reviews(r.text[:1_200_000], final_dom)
+                pg_price, pg_rating, pg_count, pg_revs = _extract_page_ratings_and_reviews(r.text[:2_000_000], final_dom)
                 if pg_price is None:
                     pg_price = await _try_shopify_price(client, final_url)
                 res = (pg_price, pg_rating, pg_count, pg_revs)
@@ -760,8 +832,7 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
                 o.rating = pg_rating
                 o.rating_verified = True
                 o.rating_source = "live_page"
-                if pg_count is not None:
-                    o.rating_count = pg_count
+                o.rating_count = pg_count
                 o.score = _rating_score(o.rating, o.rating_count)
             elif pg_count is not None and o.rating is not None:
                 o.rating_count = pg_count
