@@ -70,6 +70,8 @@ class Offer(BaseModel):
     reviews_analyzed: int = Field(default=0, description="Number of website review snippets compared")
     review_highlights: list[str] = Field(default_factory=list, exclude=True)
     note: str | None = Field(default=None, description="e.g. 'out of stock', 'price from search snippet'")
+    price_verified: bool = Field(default=False, description="True when price_inr was verified directly on the destination webpage")
+    price_source: str | None = Field(default=None, description="live_page, search_snippet, google_shopping, or demo")
     demo: bool = False
 
 
@@ -229,35 +231,77 @@ async def _resolve_direct_url(offer: Offer, fallback_query: str) -> tuple[str, f
     return res
 
 
+def _is_search_like_url(url: str) -> bool:
+    if not url:
+        return False
+    p = urlparse(url)
+    path = (p.path or "").lower()
+    qs = (p.query or "").lower()
+    return (
+        "/search" in path
+        or path.rstrip("/").endswith("/s")
+        or any(k in qs for k in ("q=", "k=", "search=", "keyword="))
+    )
+
+
+def _offer_price_from_jsonld(off: dict) -> float | None:
+    if not isinstance(off, dict):
+        return None
+    curr = str(off.get("priceCurrency") or "INR").upper()
+    if curr and curr != "INR":
+        return None
+    p = _parse_inr(off.get("price") or off.get("lowPrice"))
+    if p is None:
+        spec = off.get("priceSpecification")
+        specs = spec if isinstance(spec, list) else ([spec] if isinstance(spec, dict) else [])
+        for sp in specs:
+            if not isinstance(sp, dict):
+                continue
+            sp_curr = str(sp.get("priceCurrency") or curr or "INR").upper()
+            if sp_curr and sp_curr != "INR":
+                continue
+            p = _parse_inr(sp.get("price") or sp.get("minPrice"))
+            if p is not None and p >= 10:
+                break
+    return p if (p is not None and p >= 10) else None
+
+
 def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[float | None, float | None, int | None, list[dict]]:
     """Extract live price, aggregateRating, and customer reviews from JSON-LD or HTML microdata on a product page."""
-    page_price: float | None = None
+    product_prices: list[tuple[int, float]] = []
+    fallback_prices: list[float] = []
     page_rating: float | None = None
     page_count: int | None = None
     reviews: list[dict] = []
 
+    def _is_product_node(node: dict) -> bool:
+        t = node.get("@type")
+        if isinstance(t, list):
+            return any(str(x).lower() == "product" for x in t)
+        return str(t or "").lower() == "product"
+
     def _walk(node):
-        nonlocal page_price, page_rating, page_count
+        nonlocal page_rating, page_count
         if isinstance(node, list):
             for x in node:
                 _walk(x)
             return
         if not isinstance(node, dict):
             return
+        is_prod = _is_product_node(node)
         offers = node.get("offers")
         if isinstance(offers, dict):
             offers = [offers]
-        if isinstance(offers, list) and page_price is None:
+        if isinstance(offers, list):
             for off in offers:
-                if not isinstance(off, dict):
-                    continue
-                curr = str(off.get("priceCurrency") or "INR").upper()
-                if curr and curr != "INR":
-                    continue
-                p = _parse_inr(off.get("price") or off.get("lowPrice"))
-                if p is not None and p >= 10:
-                    page_price = p
-                    break
+                p = _offer_price_from_jsonld(off)
+                if p is not None:
+                    avail = str(off.get("availability") or "").lower()
+                    in_stock = "instock" in avail or "limitedavailability" in avail
+                    if is_prod:
+                        product_prices.append((0 if in_stock else 1, p))
+                    else:
+                        fallback_prices.append(p)
         agg = node.get("aggregateRating")
         if isinstance(agg, dict):
             try:
@@ -311,10 +355,19 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
         except Exception:
             continue
 
+    page_price: float | None = None
+    if product_prices:
+        product_prices.sort(key=lambda x: x[0])
+        page_price = product_prices[0][1]
+    elif fallback_prices:
+        page_price = fallback_prices[0]
+
     if page_price is None:
         for pat in (
             r'<meta[^>]+property=["\'](?:product|og):price:amount["\'][^>]+content=["\']([^"\']+)["\']',
             r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\'](?:product|og):price:amount["\']',
+            r'<meta[^>]+name=["\']twitter:data1["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:data1["\']',
             r'itemprop=["\']price["\'][^>]+content=["\']([^"\']+)["\']',
         ):
             m = re.search(pat, html, flags=re.I)
@@ -337,10 +390,37 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
     return page_price, page_rating, page_count, reviews[:6]
 
 
+async def _try_shopify_price(client: httpx.AsyncClient, url: str) -> float | None:
+    """Fetch exact live INR variant price from Shopify's /products/<handle>.json endpoint when available."""
+    parsed = urlparse(url)
+    path = parsed.path or ""
+    if "/products/" not in path or path.endswith(".json"):
+        return None
+    json_url = f"{parsed.scheme}://{parsed.netloc}{path.rstrip('/')}.json"
+    try:
+        r = await client.get(json_url)
+        if r.status_code == 200 and "json" in (r.headers.get("content-type") or "").lower():
+            prod = r.json().get("product") or {}
+            variants = prod.get("variants") or []
+            for v in variants:
+                if v.get("available") is False:
+                    continue
+                p = _parse_inr(v.get("price"))
+                if p is not None and p >= 10:
+                    return p
+            for v in variants:
+                p = _parse_inr(v.get("price"))
+                if p is not None and p >= 10:
+                    return p
+    except Exception:
+        pass
+    return None
+
+
 async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, int | None, list[dict]]:
     """Fetch a vendor's product page and pull its live price, rating, and customer reviews."""
     dom = _domain(url)
-    if not url.startswith("https://") or _is_google_url(url) or _is_excluded_domain(dom):
+    if not url.startswith("https://") or _is_google_url(url) or _is_excluded_domain(dom) or _is_search_like_url(url):
         return None, None, None, []
     hit = _page_review_cache.get(url)
     if hit and hit[0] > time.time():
@@ -351,11 +431,16 @@ async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, in
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             "Accept-Language": "en-IN,en;q=0.9",
         }
-        async with httpx.AsyncClient(timeout=5, follow_redirects=True, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=8, follow_redirects=True, headers=headers) as client:
             r = await client.get(url)
-        ctype = (r.headers.get("content-type") or "").lower()
-        if r.status_code == 200 and ("html" in ctype or not ctype):
-            res = _extract_page_ratings_and_reviews(r.text[:400_000], _domain(str(r.url)) or dom)
+            ctype = (r.headers.get("content-type") or "").lower()
+            if r.status_code == 200 and ("html" in ctype or not ctype):
+                final_url = str(r.url)
+                final_dom = _domain(final_url) or dom
+                pg_price, pg_rating, pg_count, pg_revs = _extract_page_ratings_and_reviews(r.text[:1_200_000], final_dom)
+                if pg_price is None:
+                    pg_price = await _try_shopify_price(client, final_url)
+                res = (pg_price, pg_rating, pg_count, pg_revs)
     except Exception as e:
         log.debug("Page review fetch failed for %s: %s", dom, e)
     _page_review_cache[url] = (time.time() + CACHE_SECONDS, res)
@@ -487,6 +572,10 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
             candidates.append(o)
 
     if status == "ok" and candidates:
+        for o in candidates:
+            if o.price_source is None:
+                o.price_source = "google_shopping"
+
         google_cands = [o for o in candidates if _is_google_url(o.url)]
         if google_cands:
             sem = asyncio.Semaphore(8)
@@ -498,8 +587,9 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
             resolved = await asyncio.gather(*(_res(o) for o in google_cands))
             for o, (direct_url, sn_rating, sn_count, sn_text, sn_price) in zip(google_cands, resolved):
                 o.url = direct_url
-                if sn_price is not None and sn_price >= 10:
+                if sn_price is not None and sn_price >= 10 and not _is_search_like_url(direct_url):
                     o.price_inr = sn_price
+                    o.price_source = "search_snippet"
                 if o.rating is None and sn_rating is not None:
                     o.rating = sn_rating
                     o.score = _rating_score(o.rating, o.rating_count)
@@ -514,17 +604,24 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
                         "source": _domain(direct_url),
                     }])
 
-        top_for_scrape = candidates[:25]
+        to_scrape = [
+            o for o in candidates
+            if not _is_google_url(o.url)
+            and not _is_search_like_url(o.url)
+            and not _is_excluded_domain(_domain(o.url))
+        ]
         sem_scrape = asyncio.Semaphore(10)
 
         async def _scrape_one(url: str):
             async with sem_scrape:
                 return await _scrape_page_reviews(url)
 
-        page_results = await asyncio.gather(*(_scrape_one(o.url) for o in top_for_scrape))
-        for o, (pg_price, pg_rating, pg_count, pg_revs) in zip(top_for_scrape, page_results):
+        page_results = await asyncio.gather(*(_scrape_one(o.url) for o in to_scrape))
+        for o, (pg_price, pg_rating, pg_count, pg_revs) in zip(to_scrape, page_results):
             if pg_price is not None and pg_price >= 10:
                 o.price_inr = pg_price
+                o.price_verified = True
+                o.price_source = "live_page"
             if o.rating is None and pg_rating is not None:
                 o.rating = pg_rating
                 if o.rating_count is None and pg_count is not None:
@@ -551,7 +648,17 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         for o, raw_revs in zip(tied_offers, rev_lists):
             _apply_offer_review_analysis(o, raw_revs)
 
-    direct_offers = [o for o in deduped if not _is_google_url(o.url)]
+    direct_offers: list[Offer] = []
+    seen_final: set[tuple[str, int]] = set()
+    for o in deduped:
+        if _is_google_url(o.url):
+            continue
+        k = (_domain(o.url), round(o.price_inr))
+        if k in seen_final:
+            continue
+        seen_final.add(k)
+        direct_offers.append(o)
+
     by_price = sorted(direct_offers, key=lambda o: (o.price_inr, -o.score))[:n]
     by_rating = sorted(
         direct_offers,
