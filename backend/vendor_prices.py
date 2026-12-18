@@ -574,6 +574,33 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
     return page_price, page_rating, page_count, reviews[:6]
 
 
+def _extract_html_sale_price(html: str) -> float | None:
+    """Extract an explicit after-discount/sale INR price from visible HTML when themes put MRP in JSON-LD."""
+    if not html:
+        return None
+    prices: list[float] = []
+    # Explicit "Sale price Rs. 1,960" (including no-space "Sale priceRs. 1,960.00" common on Shopify themes)
+    for m in re.finditer(
+        r"(?:sale\s*price|offer\s*price|deal\s*price|discounted\s*price|special\s*price|selling\s*price|our\s*price)"
+        r"[^\d₹]{0,40}(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)",
+        html,
+        flags=re.I,
+    ):
+        val = _parse_inr(m.group(1))
+        if val is not None and val >= 10:
+            prices.append(val)
+    # Common Shopify / WooCommerce / Indian e-commerce sale price elements
+    for pat in (
+        r'class=["\'][^"\']*(?:price-item--sale|product__price--sale|sale[-_]price|offer[-_]price|special[-_]price|final[-_]price|selling[-_]price|discounted[-_]price)[^"\']*["\'][^>]*>(?:\s*<[^>]+>)*\s*(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)',
+        r'data-(?:sale-price|offer-price|discounted-price|final-price)=["\'](?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)["\']',
+    ):
+        for m in re.finditer(pat, html, flags=re.I):
+            val = _parse_inr(m.group(1))
+            if val is not None and val >= 10:
+                prices.append(val)
+    return min(prices) if prices else None
+
+
 async def _try_shopify_price(client: httpx.AsyncClient, url: str) -> float | None:
     """Fetch exact live INR after-discount variant price from Shopify's /products/<handle>.json endpoint."""
     parsed = urlparse(url)
@@ -638,9 +665,21 @@ async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, in
             if r.status_code == 200 and ("html" in ctype or not ctype):
                 final_url = str(r.url)
                 final_dom = _domain(final_url) or dom
-                pg_price, pg_rating, pg_count, pg_revs = _extract_page_ratings_and_reviews(r.text[:2_000_000], final_dom)
-                if pg_price is None:
-                    pg_price = await _try_shopify_price(client, final_url)
+                html_chunk = r.text[:2_000_000]
+                pg_price, pg_rating, pg_count, pg_revs = _extract_page_ratings_and_reviews(html_chunk, final_dom)
+                candidates_price: list[float] = []
+                if pg_price is not None and pg_price >= 10:
+                    candidates_price.append(pg_price)
+                shopify_price = await _try_shopify_price(client, final_url)
+                if shopify_price is not None and shopify_price >= 10:
+                    candidates_price.append(shopify_price)
+                sale_price = _extract_html_sale_price(html_chunk)
+                if sale_price is not None and sale_price >= 10:
+                    # Only accept HTML sale price if it's plausible (within 20%..100% of structured price when present)
+                    if not candidates_price or (0.2 * min(candidates_price) <= sale_price <= max(candidates_price)):
+                        candidates_price.append(sale_price)
+                if candidates_price:
+                    pg_price = min(candidates_price)
                 res = (pg_price, pg_rating, pg_count, pg_revs)
     except Exception as e:
         log.debug("Page review fetch failed for %s: %s", dom, e)
@@ -1244,15 +1283,22 @@ async def find_prices(subcategory: str, category: str, city: str | None, n: int 
 
 
 _PROMO_WORDS_RE = re.compile(r"\b(off|discount|save|cashback|delivery|shipping|free above|min\.? order|coupon)\b", re.I)
+_SALE_PREFIX_RE = re.compile(r"(?:sale|offer|deal|discounted|special|selling|our|now)\s*(?:price)?\s*[:\-]?\s*$", re.I)
+_REG_PREFIX_RE = re.compile(r"(?:regular\s*price|mrp|m\.r\.p\.?|list\s*price|original\s*price|was)\s*[:\-]?\s*$", re.I)
 
 
 def _extract_rupee_price(text: str, ref_min: float | None, ref_max: float | None) -> float | None:
     if not text:
         return None
+    sale_vals: list[float] = []
+    other_vals: list[float] = []
+    reg_vals: list[float] = []
     for m in re.finditer(r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)", text, flags=re.I):
         start, end = m.span()
-        ctx = text[max(0, start - 22):min(len(text), end + 22)]
-        if _PROMO_WORDS_RE.search(ctx):
+        before = text[max(0, start - 26):start]
+        after = text[end:min(len(text), end + 18)]
+        # Skip promo/savings/shipping amounts right next to this number (avoid "Save 30%" polluting a valid sale price before it).
+        if _PROMO_WORDS_RE.search(before[-16:]) or re.match(r"\s*(?:off|discount|cashback|coupon)\b", after, flags=re.I):
             continue
         val = _parse_inr(m.group(1))
         if val is None or val < 10:
@@ -1260,7 +1306,18 @@ def _extract_rupee_price(text: str, ref_min: float | None, ref_max: float | None
         if ref_min is not None and ref_max is not None:
             if val < ref_min * 0.4 or val > ref_max * 2.5:
                 continue
-        return val
+        if _SALE_PREFIX_RE.search(before):
+            sale_vals.append(val)
+        elif _REG_PREFIX_RE.search(before):
+            reg_vals.append(val)
+        else:
+            other_vals.append(val)
+    if sale_vals:
+        return min(sale_vals)
+    if other_vals:
+        return min(other_vals)
+    if reg_vals:
+        return min(reg_vals)
     return None
 
 
