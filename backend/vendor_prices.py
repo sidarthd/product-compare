@@ -571,6 +571,24 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
                     })
             if reviews:
                 break
+    # Final conservative visible-text fallbacks (e.g. ubuy.co.in renders "INR 4358" and "4.2 rating").
+    if page_price is None:
+        visible_html = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", html, flags=re.I | re.S)
+        visible_txt = " ".join(re.sub(r"<[^>]+>", " ", visible_html).split())
+        inferred_price = _extract_rupee_price(visible_txt[:25000], None, None)
+        if inferred_price is not None and inferred_price >= 10:
+            page_price = inferred_price
+    if page_rating is None:
+        visible_html = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", html, flags=re.I | re.S)
+        visible_txt = " ".join(re.sub(r"<[^>]+>", " ", visible_html).split())
+        m = re.search(r"\b([1-4](?:\.\d)|5(?:\.0)?)\s*(?:rating\b|out\s+of\s+5\b|/\s*5\b)", visible_txt[:25000], flags=re.I)
+        if m:
+            try:
+                rv = float(m.group(1))
+                if 1.0 <= rv <= 5.0:
+                    page_rating = round(rv, 1)
+            except ValueError:
+                pass
     return page_price, page_rating, page_count, reviews[:6]
 
 
@@ -682,7 +700,7 @@ async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, in
                     pg_price = min(candidates_price)
                 res = (pg_price, pg_rating, pg_count, pg_revs)
     except Exception as e:
-        log.debug("Page review fetch failed for %s: %s", dom, e)
+        log.info("Page live-sync fetch failed for %s: %s", dom, e)
     _page_review_cache[url] = (time.time() + CACHE_SECONDS, res)
     return res
 
