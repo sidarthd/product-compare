@@ -288,7 +288,7 @@ def _offer_price_from_jsonld(off: dict) -> float | None:
     return None
 
 
-def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[float | None, float | None, int | None, list[dict]]:
+def _extract_page_ratings_and_reviews(html: str, source_domain: str, ref_price: float | None = None) -> tuple[float | None, float | None, int | None, list[dict]]:
     """Extract live price, aggregateRating, and customer reviews from JSON-LD or HTML microdata on a product page."""
     product_prices: list[tuple[int, float]] = []
     fallback_prices: list[float] = []
@@ -387,12 +387,15 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
             continue
 
     page_price: float | None = None
-    if product_prices:
-        # Prefer in-stock offers, then the lowest (after-discount) price.
-        product_prices.sort(key=lambda x: (x[0], x[1]))
-        page_price = product_prices[0][1]
-    elif fallback_prices:
-        page_price = min(fallback_prices)
+    plausible_prod = [(s, p) for s, p in product_prices if _is_plausible_price(p, ref_price)]
+    if plausible_prod:
+        # Prefer in-stock offers, then the lowest plausible (after-discount) price.
+        plausible_prod.sort(key=lambda x: (x[0], x[1]))
+        page_price = plausible_prod[0][1]
+    else:
+        plausible_fb = [p for p in fallback_prices if _is_plausible_price(p, ref_price)]
+        if plausible_fb:
+            page_price = min(plausible_fb)
 
     page_rating: float | None = None
     page_count: int | None = None
@@ -452,7 +455,7 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
         ):
             for m in re.finditer(pat, html, flags=re.I):
                 p = _parse_inr(m.group(1))
-                if p is not None and p >= 10:
+                if _is_plausible_price(p, ref_price):
                     meta_prices.append(p)
             if meta_prices:
                 break
@@ -510,7 +513,7 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
                         for pk in ("discountedPrice", "salePrice", "offerPrice", "finalPrice", "sellingPrice"):
                             if node.get(pk) is not None:
                                 p = _parse_inr(node[pk])
-                                if p is not None and p >= 10:
+                                if _is_plausible_price(p, ref_price):
                                     next_discount_prices.append(p)
                     for v in node.values():
                         if isinstance(v, (dict, list)):
@@ -575,8 +578,8 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
     if page_price is None:
         visible_html = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", html, flags=re.I | re.S)
         visible_txt = " ".join(re.sub(r"<[^>]+>", " ", visible_html).split())
-        inferred_price = _extract_rupee_price(visible_txt[:25000], None, None)
-        if inferred_price is not None and inferred_price >= 10:
+        inferred_price = _extract_rupee_price(visible_txt[:25000], ref_price, ref_price)
+        if _is_plausible_price(inferred_price, ref_price):
             page_price = inferred_price
     if page_rating is None:
         visible_html = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", html, flags=re.I | re.S)
@@ -592,29 +595,44 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
     return page_price, page_rating, page_count, reviews[:6]
 
 
-def _extract_html_sale_price(html: str) -> float | None:
+_BAD_PRICE_CTX_RE = re.compile(
+    r"\b(emi|per\s*month|/\s*mo|monthly|cashback|coupon|voucher|wallet|shipping|delivery|extra\s*off|flat\s*off|you\s*save|save\s+|discount\s+of|min\.?\s*order|above\s+)\b",
+    re.I,
+)
+
+
+def _is_plausible_price(val: float | None, ref_price: float | None) -> bool:
+    if val is None or val < 10:
+        return False
+    if ref_price is not None and ref_price >= 50:
+        if val < ref_price * 0.35 or val > ref_price * 3.0:
+            return False
+    return True
+
+
+def _extract_html_sale_price(html: str, ref_price: float | None = None) -> float | None:
     """Extract an explicit after-discount/sale INR price from visible HTML when themes put MRP in JSON-LD."""
     if not html:
         return None
     prices: list[float] = []
-    # Explicit "Sale price Rs. 1,960" (including no-space "Sale priceRs. 1,960.00" common on Shopify themes)
+    # Require explicit currency symbol (₹ / Rs / INR) so percentages or EMI months like "12" never match.
     for m in re.finditer(
         r"(?:sale\s*price|offer\s*price|deal\s*price|discounted\s*price|special\s*price|selling\s*price|our\s*price)"
-        r"[^\d₹]{0,40}(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)",
+        r"[^\d₹]{0,30}(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)",
         html,
         flags=re.I,
     ):
         val = _parse_inr(m.group(1))
-        if val is not None and val >= 10:
+        if _is_plausible_price(val, ref_price):
             prices.append(val)
-    # Common Shopify / WooCommerce / Indian e-commerce sale price elements
+    # Common Shopify / WooCommerce / Indian e-commerce sale price elements (must contain explicit currency).
     for pat in (
         r'class=["\'][^"\']*(?:price-item--sale|product__price--sale|sale[-_]price|offer[-_]price|special[-_]price|final[-_]price|selling[-_]price|discounted[-_]price)[^"\']*["\'][^>]*>(?:\s*<[^>]+>)*\s*(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)',
-        r'data-(?:sale-price|offer-price|discounted-price|final-price)=["\'](?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)["\']',
+        r'data-(?:sale-price|offer-price|discounted-price|final-price)=["\'](?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)["\']',
     ):
         for m in re.finditer(pat, html, flags=re.I):
             val = _parse_inr(m.group(1))
-            if val is not None and val >= 10:
+            if _is_plausible_price(val, ref_price):
                 prices.append(val)
     return min(prices) if prices else None
 
@@ -658,7 +676,7 @@ async def _try_shopify_price(client: httpx.AsyncClient, url: str) -> float | Non
     return None
 
 
-async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, int | None, list[dict]]:
+async def _scrape_page_reviews(url: str, ref_price: float | None = None) -> tuple[float | None, float | None, int | None, list[dict]]:
     """Fetch a vendor's product page and pull its live price, rating, and customer reviews."""
     dom = _domain(url)
     if not url.startswith("https://") or _is_google_url(url) or _is_excluded_domain(dom) or _is_search_like_url(url):
@@ -684,17 +702,16 @@ async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, in
                 final_url = str(r.url)
                 final_dom = _domain(final_url) or dom
                 html_chunk = r.text[:2_000_000]
-                pg_price, pg_rating, pg_count, pg_revs = _extract_page_ratings_and_reviews(html_chunk, final_dom)
+                pg_price, pg_rating, pg_count, pg_revs = _extract_page_ratings_and_reviews(html_chunk, final_dom, ref_price=ref_price)
                 candidates_price: list[float] = []
-                if pg_price is not None and pg_price >= 10:
+                if _is_plausible_price(pg_price, ref_price):
                     candidates_price.append(pg_price)
                 shopify_price = await _try_shopify_price(client, final_url)
-                if shopify_price is not None and shopify_price >= 10:
+                if _is_plausible_price(shopify_price, ref_price):
                     candidates_price.append(shopify_price)
-                sale_price = _extract_html_sale_price(html_chunk)
-                if sale_price is not None and sale_price >= 10:
-                    # Only accept HTML sale price if it's plausible (within 20%..100% of structured price when present)
-                    if not candidates_price or (0.2 * min(candidates_price) <= sale_price <= max(candidates_price)):
+                sale_price = _extract_html_sale_price(html_chunk, ref_price=ref_price)
+                if _is_plausible_price(sale_price, ref_price):
+                    if not candidates_price or (0.35 * min(candidates_price) <= sale_price <= max(candidates_price)):
                         candidates_price.append(sale_price)
                 if candidates_price:
                     pg_price = min(candidates_price)
@@ -875,13 +892,13 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         ]
         sem_scrape = asyncio.Semaphore(10)
 
-        async def _scrape_one(url: str):
+        async def _scrape_one(url: str, ref_p: float | None):
             async with sem_scrape:
-                return await _scrape_page_reviews(url)
+                return await _scrape_page_reviews(url, ref_price=ref_p)
 
-        page_results = await asyncio.gather(*(_scrape_one(o.url) for o in to_scrape))
+        page_results = await asyncio.gather(*(_scrape_one(o.url, o.price_inr) for o in to_scrape))
         for o, (pg_price, pg_rating, pg_count, pg_revs) in zip(to_scrape, page_results):
-            if pg_price is not None and pg_price >= 10:
+            if _is_plausible_price(pg_price, o.price_inr):
                 o.price_inr = pg_price
                 o.price_verified = True
                 o.price_source = "live_page"
@@ -1316,13 +1333,13 @@ def _extract_rupee_price(text: str, ref_min: float | None, ref_max: float | None
         before = text[max(0, start - 26):start]
         after = text[end:min(len(text), end + 18)]
         # Skip promo/savings/shipping amounts right next to this number (avoid "Save 30%" polluting a valid sale price before it).
-        if _PROMO_WORDS_RE.search(before[-16:]) or re.match(r"\s*(?:off|discount|cashback|coupon)\b", after, flags=re.I):
+        if _PROMO_WORDS_RE.search(before[-18:]) or _BAD_PRICE_CTX_RE.search(before[-24:]) or re.match(r"\s*(?:off|discount|cashback|coupon|/?\s*mo(?:nth)?|emi)\b", after, flags=re.I):
             continue
         val = _parse_inr(m.group(1))
         if val is None or val < 10:
             continue
         if ref_min is not None and ref_max is not None:
-            if val < ref_min * 0.4 or val > ref_max * 2.5:
+            if val < ref_min * 0.35 or val > ref_max * 3.0:
                 continue
         if _SALE_PREFIX_RE.search(before):
             sale_vals.append(val)
@@ -1344,9 +1361,10 @@ async def lookup_store_prices(stores: list[dict], product_query: str, offers: li
     if not stores:
         return {}
     sorted_offers = sorted((o for o in offers if o.get("price_inr")), key=lambda o: float(o["price_inr"]))
-    prices = [float(o["price_inr"]) for o in sorted_offers]
-    ref_min = min(prices) if prices else None
-    ref_max = max(prices) if prices else None
+    prices = sorted(float(o["price_inr"]) for o in sorted_offers)
+    median_p = prices[len(prices) // 2] if prices else None
+    ref_min = median_p
+    ref_max = median_p
 
     out: dict[int, float] = {}
     need_lookup: list[tuple[int, str, str, str]] = []
