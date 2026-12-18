@@ -72,6 +72,8 @@ class Offer(BaseModel):
     note: str | None = Field(default=None, description="e.g. 'out of stock', 'price from search snippet'")
     price_verified: bool = Field(default=False, description="True when price_inr was verified directly on the destination webpage")
     price_source: str | None = Field(default=None, description="live_page, search_snippet, google_shopping, or demo")
+    rating_verified: bool = Field(default=False, description="True when rating/rating_count was verified directly on the destination webpage")
+    rating_source: str | None = Field(default=None, description="live_page, search_snippet, google_shopping, or demo")
     demo: bool = False
 
 
@@ -270,8 +272,8 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
     """Extract live price, aggregateRating, and customer reviews from JSON-LD or HTML microdata on a product page."""
     product_prices: list[tuple[int, float]] = []
     fallback_prices: list[float] = []
-    page_rating: float | None = None
-    page_count: int | None = None
+    product_ratings: list[tuple[float, int | None]] = []
+    fallback_ratings: list[tuple[float, int | None]] = []
     reviews: list[dict] = []
 
     def _is_product_node(node: dict) -> bool:
@@ -281,7 +283,6 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
         return str(t or "").lower() == "product"
 
     def _walk(node):
-        nonlocal page_rating, page_count
         if isinstance(node, list):
             for x in node:
                 _walk(x)
@@ -304,18 +305,25 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
                         fallback_prices.append(p)
         agg = node.get("aggregateRating")
         if isinstance(agg, dict):
+            rv_parsed: float | None = None
+            rc_parsed: int | None = None
             try:
                 rv = float(agg.get("ratingValue"))
-                if 0.5 <= rv <= 5.0 and page_rating is None:
-                    page_rating = round(rv, 1)
+                if 0.5 <= rv <= 5.0:
+                    rv_parsed = round(rv, 1)
             except (TypeError, ValueError):
                 pass
             for ck in ("ratingCount", "reviewCount"):
-                if page_count is None and agg.get(ck) is not None:
+                if rc_parsed is None and agg.get(ck) is not None:
                     try:
-                        page_count = int(re.sub(r"[^\d]", "", str(agg.get(ck))) or 0) or None
+                        rc_parsed = int(re.sub(r"[^\d]", "", str(agg.get(ck))) or 0) or None
                     except ValueError:
                         pass
+            if rv_parsed is not None:
+                if is_prod:
+                    product_ratings.append((rv_parsed, rc_parsed))
+                else:
+                    fallback_ratings.append((rv_parsed, rc_parsed))
         revs = node.get("review")
         if isinstance(revs, dict):
             revs = [revs]
@@ -361,6 +369,13 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
         page_price = product_prices[0][1]
     elif fallback_prices:
         page_price = fallback_prices[0]
+
+    page_rating: float | None = None
+    page_count: int | None = None
+    if product_ratings:
+        page_rating, page_count = product_ratings[0]
+    elif fallback_ratings:
+        page_rating, page_count = fallback_ratings[0]
 
     if page_price is None:
         for pat in (
@@ -575,6 +590,8 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
         for o in candidates:
             if o.price_source is None:
                 o.price_source = "google_shopping"
+            if o.rating_source is None and o.rating is not None:
+                o.rating_source = "google_shopping"
 
         google_cands = [o for o in candidates if _is_google_url(o.url)]
         if google_cands:
@@ -590,10 +607,13 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
                 if sn_price is not None and sn_price >= 10 and not _is_search_like_url(direct_url):
                     o.price_inr = sn_price
                     o.price_source = "search_snippet"
-                if o.rating is None and sn_rating is not None:
+                if sn_rating is not None and not _is_search_like_url(direct_url):
                     o.rating = sn_rating
+                    o.rating_source = "search_snippet"
+                    if sn_count is not None:
+                        o.rating_count = sn_count
                     o.score = _rating_score(o.rating, o.rating_count)
-                if o.rating_count is None and sn_count is not None:
+                elif o.rating_count is None and sn_count is not None and not _is_search_like_url(direct_url):
                     o.rating_count = sn_count
                     o.score = _rating_score(o.rating, o.rating_count)
                 if sn_text and len(sn_text) >= 15 and o.reviews_analyzed == 0:
@@ -622,12 +642,14 @@ async def _enrich_and_finalize(raw_offers: list[Offer], provider: str, searched:
                 o.price_inr = pg_price
                 o.price_verified = True
                 o.price_source = "live_page"
-            if o.rating is None and pg_rating is not None:
+            if pg_rating is not None:
                 o.rating = pg_rating
-                if o.rating_count is None and pg_count is not None:
+                o.rating_verified = True
+                o.rating_source = "live_page"
+                if pg_count is not None:
                     o.rating_count = pg_count
                 o.score = _rating_score(o.rating, o.rating_count)
-            elif o.rating_count is None and pg_count is not None:
+            elif pg_count is not None and o.rating is not None:
                 o.rating_count = pg_count
                 o.score = _rating_score(o.rating, o.rating_count)
             if pg_revs:
