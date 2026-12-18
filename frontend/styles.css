@@ -55,13 +55,12 @@ header p { margin: 0; color: var(--muted); font-size: 15px; }
 .steps {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   list-style: none;
   margin: 18px auto 14px;
   padding: 10px 12px;
   max-width: calc(1120px - 32px);
   border-radius: 18px;
-  counter-reset: s;
   flex-wrap: wrap;
   position: relative;
   overflow: hidden;
@@ -90,21 +89,14 @@ header p { margin: 0; color: var(--muted); font-size: 15px; }
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   transition: transform .18s ease, background .2s ease, box-shadow .2s ease, color .2s ease;
-  counter-increment: s;
 }
 
-.steps li::before {
-  content: counter(s);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 99px;
-  font-size: 12px;
+.step-arrow {
+  color: rgba(226, 232, 240, 0.85);
+  font-size: 18px;
   font-weight: 700;
-  background: rgba(255, 255, 255, 0.16);
-  color: #f8fafc;
+  line-height: 1;
+  user-select: none;
 }
 
 .steps li.active {
@@ -114,12 +106,6 @@ header p { margin: 0; color: var(--muted); font-size: 15px; }
   box-shadow:
     0 6px 18px rgba(15, 23, 42, 0.28),
     0 0 0 1px rgba(191, 219, 254, 0.7);
-}
-
-.steps li.active::before {
-  background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
-  color: #fff;
-  box-shadow: 0 2px 6px rgba(37, 99, 235, 0.35);
 }
 
 /* ---- main step cards ---- */
