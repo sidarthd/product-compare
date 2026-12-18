@@ -252,20 +252,40 @@ def _offer_price_from_jsonld(off: dict) -> float | None:
     curr = str(off.get("priceCurrency") or "INR").upper()
     if curr and curr != "INR":
         return None
+    sale_prices: list[float] = []
+    regular_prices: list[float] = []
+
     p = _parse_inr(off.get("price") or off.get("lowPrice"))
-    if p is None:
-        spec = off.get("priceSpecification")
-        specs = spec if isinstance(spec, list) else ([spec] if isinstance(spec, dict) else [])
-        for sp in specs:
-            if not isinstance(sp, dict):
-                continue
-            sp_curr = str(sp.get("priceCurrency") or curr or "INR").upper()
-            if sp_curr and sp_curr != "INR":
-                continue
-            p = _parse_inr(sp.get("price") or sp.get("minPrice"))
-            if p is not None and p >= 10:
-                break
-    return p if (p is not None and p >= 10) else None
+    if p is not None and p >= 10:
+        regular_prices.append(p)
+    low = _parse_inr(off.get("lowPrice"))
+    if low is not None and low >= 10:
+        regular_prices.append(low)
+
+    spec = off.get("priceSpecification")
+    specs = spec if isinstance(spec, list) else ([spec] if isinstance(spec, dict) else [])
+    for sp in specs:
+        if not isinstance(sp, dict):
+            continue
+        sp_curr = str(sp.get("priceCurrency") or curr or "INR").upper()
+        if sp_curr and sp_curr != "INR":
+            continue
+        ptype = str(sp.get("priceType") or "").lower()
+        # Skip before-discount / MRP / strikethrough list prices.
+        if "listprice" in ptype or "strikethrough" in ptype or "msrp" in ptype or "srp" in ptype:
+            continue
+        sp_p = _parse_inr(sp.get("price") or sp.get("minPrice"))
+        if sp_p is not None and sp_p >= 10:
+            if "saleprice" in ptype:
+                sale_prices.append(sp_p)
+            else:
+                regular_prices.append(sp_p)
+
+    if sale_prices:
+        return min(sale_prices)
+    if regular_prices:
+        return min(regular_prices)
+    return None
 
 
 def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[float | None, float | None, int | None, list[dict]]:
@@ -365,10 +385,11 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
 
     page_price: float | None = None
     if product_prices:
-        product_prices.sort(key=lambda x: x[0])
+        # Prefer in-stock offers, then the lowest (after-discount) price.
+        product_prices.sort(key=lambda x: (x[0], x[1]))
         page_price = product_prices[0][1]
     elif fallback_prices:
-        page_price = fallback_prices[0]
+        page_price = min(fallback_prices)
 
     page_rating: float | None = None
     page_count: int | None = None
@@ -378,29 +399,36 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
         page_rating, page_count = fallback_ratings[0]
 
     if page_price is None:
+        meta_prices: list[float] = []
+        # Check explicit sale_price meta tags first, then regular price meta tags.
         for pat in (
+            r'<meta[^>]+property=["\'](?:product|og):sale_price:amount["\'][^>]+content=["\']([^"\']+)["\']',
+            r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\'](?:product|og):sale_price:amount["\']',
             r'<meta[^>]+property=["\'](?:product|og):price:amount["\'][^>]+content=["\']([^"\']+)["\']',
             r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\'](?:product|og):price:amount["\']',
             r'<meta[^>]+name=["\']twitter:data1["\'][^>]+content=["\']([^"\']+)["\']',
             r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']twitter:data1["\']',
             r'itemprop=["\']price["\'][^>]+content=["\']([^"\']+)["\']',
         ):
-            m = re.search(pat, html, flags=re.I)
-            if m:
+            for m in re.finditer(pat, html, flags=re.I):
                 p = _parse_inr(m.group(1))
                 if p is not None and p >= 10:
-                    page_price = p
-                    break
+                    meta_prices.append(p)
+            if meta_prices:
+                break
+        if meta_prices:
+            page_price = min(meta_prices)
 
-    # Check Next.js __NEXT_DATA__ JSON for product rating, review count, and price when JSON-LD is missing.
+    # Check Next.js __NEXT_DATA__ JSON for product rating, review count, and after-discount price when JSON-LD is missing.
     if page_price is None or page_rating is None or page_count is None:
         next_m = re.search(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', html, flags=re.I | re.S)
         if next_m:
             try:
                 next_json = json.loads(next_m.group(1).strip())
+                next_discount_prices: list[float] = []
 
                 def _walk_next(node):
-                    nonlocal page_price, page_rating, page_count
+                    nonlocal page_rating, page_count
                     if isinstance(node, list):
                         for x in node[:40]:
                             _walk_next(x)
@@ -428,17 +456,18 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
                                 except ValueError:
                                     pass
                     if page_price is None:
-                        for pk in ("finalPrice", "sellingPrice", "offerPrice", "salePrice", "discountedPrice"):
+                        for pk in ("discountedPrice", "salePrice", "offerPrice", "finalPrice", "sellingPrice"):
                             if node.get(pk) is not None:
                                 p = _parse_inr(node[pk])
                                 if p is not None and p >= 10:
-                                    page_price = p
-                                    break
+                                    next_discount_prices.append(p)
                     for v in node.values():
                         if isinstance(v, (dict, list)):
                             _walk_next(v)
 
                 _walk_next(next_json)
+                if page_price is None and next_discount_prices:
+                    page_price = min(next_discount_prices)
             except Exception:
                 pass
 
@@ -482,7 +511,7 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
 
 
 async def _try_shopify_price(client: httpx.AsyncClient, url: str) -> float | None:
-    """Fetch exact live INR variant price from Shopify's /products/<handle>.json endpoint when available."""
+    """Fetch exact live INR after-discount variant price from Shopify's /products/<handle>.json endpoint."""
     parsed = urlparse(url)
     path = parsed.path or ""
     if "/products/" not in path or path.endswith(".json"):
@@ -493,16 +522,20 @@ async def _try_shopify_price(client: httpx.AsyncClient, url: str) -> float | Non
         if r.status_code == 200 and "json" in (r.headers.get("content-type") or "").lower():
             prod = r.json().get("product") or {}
             variants = prod.get("variants") or []
+            # In Shopify, `price` is the selling (after-discount) price; `compare_at_price` is before discount.
+            avail_prices: list[float] = []
+            all_prices: list[float] = []
             for v in variants:
-                if v.get("available") is False:
+                p = _parse_inr(v.get("price"))
+                if p is None or p < 10:
                     continue
-                p = _parse_inr(v.get("price"))
-                if p is not None and p >= 10:
-                    return p
-            for v in variants:
-                p = _parse_inr(v.get("price"))
-                if p is not None and p >= 10:
-                    return p
+                all_prices.append(p)
+                if v.get("available") is not False:
+                    avail_prices.append(p)
+            if avail_prices:
+                return min(avail_prices)
+            if all_prices:
+                return min(all_prices)
     except Exception:
         pass
     return None
