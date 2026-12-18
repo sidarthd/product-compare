@@ -258,8 +258,11 @@ async function loadVendors(cat, sub, city, specParts = [], specs = "", sortMode 
 }
 
 function renderReviewBlock(item) {
-  const scoreBadge = item.reviews_analyzed > 0 && item.score ? `<span class="rev-score">Tie-breaker score: ${Number(item.score).toFixed(2)}/5</span>` : "";
-  const summary = item.review_summary ? `<div class="rev-summary">${scoreBadge} ${esc(item.review_summary)}</div>` : (scoreBadge ? `<div class="rev-summary">${scoreBadge}</div>` : "");
+  const hasScore = item.score != null && Number(item.score) > 0;
+  const scoreBadge = hasScore
+    ? `<span class="rev-score">Tie-breaker score: ${Number(item.score).toFixed(2)}/5</span>`
+    : `<span class="rev-score muted">Tie-breaker score: —</span>`;
+  const summary = item.review_summary ? `<div class="rev-summary">${scoreBadge} ${esc(item.review_summary)}</div>` : `<div class="rev-summary">${scoreBadge}</div>`;
   const pros = (item.review_pros || []).map((p) => `<span class="rev-tag pro">+ ${esc(p)}</span>`).join("");
   const cons = (item.review_cons || []).map((c) => `<span class="rev-tag con">⚠ ${esc(c)}</span>`).join("");
   const tags = (pros || cons) ? `<div class="rev-tags">${pros}${cons}</div>` : "";
