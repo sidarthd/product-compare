@@ -291,13 +291,29 @@ function renderUnifiedItem(item, idx, mode) {
     ? `<span class="vendor-type offline">Offline Store</span>`
     : `<span class="vendor-type online">Online</span>`;
 
+  const priceTag = !isOffline && item.price_source === "live_page"
+    ? ` <small class="muted" title="Price verified directly on the vendor webpage">✓ live</small>`
+    : (!isOffline && item.price_source === "google_shopping"
+      ? ` <small class="muted" title="Vendor page blocked automated check; showing Google Shopping price">(shopping)</small>`
+      : (!isOffline && item.price_source === "search_snippet"
+        ? ` <small class="muted" title="Vendor page blocked automated check; showing search snippet price">(snippet)</small>`
+        : ""));
+
   const priceHtml = item.price_inr != null
-    ? `<span class="price ${mode === "price" && idx === 0 ? "best" : ""}">${inr(item.price_inr)}</span>`
+    ? `<span class="price ${mode === "price" && idx === 0 ? "best" : ""}">${inr(item.price_inr)}</span>${priceTag}`
     : "";
+
+  const ratingTag = !isOffline && item.rating_source === "live_page"
+    ? ` <small class="muted" title="Rating verified directly on the vendor webpage">✓ live</small>`
+    : (!isOffline && item.rating_source === "google_shopping"
+      ? ` <small class="muted" title="Vendor page blocked automated check; showing Google Shopping rating">· Google Shopping</small>`
+      : (!isOffline && item.rating_source === "search_snippet"
+        ? ` <small class="muted" title="Vendor page blocked automated check; showing search snippet rating">· snippet</small>`
+        : ""));
 
   const ratingHtml = item.rating != null
     ? `<span class="stars">${stars(item.rating)}</span><strong>${item.rating}</strong>
-       ${item.rating_count != null ? `<small class="muted">(${Number(item.rating_count).toLocaleString("en-IN")} ${item.demo ? "ratings, DEMO" : "ratings"})</small>` : ""}`
+       ${item.rating_count != null ? `<small class="muted">(${Number(item.rating_count).toLocaleString("en-IN")} ${item.demo ? "ratings, DEMO" : "ratings"})</small>` : ""}${ratingTag}`
     : `<small class="muted">No rating shown</small>`;
 
   const isGoogleUrl = (u) => /^https:\/\/([^/]*\.)?google\./i.test(u || "");

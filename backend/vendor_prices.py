@@ -392,16 +392,92 @@ def _extract_page_ratings_and_reviews(html: str, source_domain: str) -> tuple[fl
                     page_price = p
                     break
 
+    # Check Next.js __NEXT_DATA__ JSON for product rating, review count, and price when JSON-LD is missing.
+    if page_price is None or page_rating is None or page_count is None:
+        next_m = re.search(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', html, flags=re.I | re.S)
+        if next_m:
+            try:
+                next_json = json.loads(next_m.group(1).strip())
+
+                def _walk_next(node):
+                    nonlocal page_price, page_rating, page_count
+                    if isinstance(node, list):
+                        for x in node[:40]:
+                            _walk_next(x)
+                        return
+                    if not isinstance(node, dict):
+                        return
+                    if page_rating is None:
+                        for rk in ("averageRating", "avgRating", "ratingValue", "overallRating", "productRating"):
+                            if node.get(rk) is not None:
+                                try:
+                                    rv = float(node[rk])
+                                    if 0.5 <= rv <= 5.0:
+                                        page_rating = round(rv, 1)
+                                        break
+                                except (TypeError, ValueError):
+                                    pass
+                    if page_count is None:
+                        for ck in ("reviewCount", "ratingCount", "totalReviews", "numReviews", "totalRatings"):
+                            if node.get(ck) is not None:
+                                try:
+                                    c = int(re.sub(r"[^\d]", "", str(node[ck])) or 0)
+                                    if c > 0:
+                                        page_count = c
+                                        break
+                                except ValueError:
+                                    pass
+                    if page_price is None:
+                        for pk in ("finalPrice", "sellingPrice", "offerPrice", "salePrice", "discountedPrice"):
+                            if node.get(pk) is not None:
+                                p = _parse_inr(node[pk])
+                                if p is not None and p >= 10:
+                                    page_price = p
+                                    break
+                    for v in node.values():
+                        if isinstance(v, (dict, list)):
+                            _walk_next(v)
+
+                _walk_next(next_json)
+            except Exception:
+                pass
+
+    # Check common review widget HTML attributes (Judge.me, Yotpo, Okendo, Stamped) when ratings are still missing.
+    if page_rating is None:
+        m = re.search(r'data-(?:average-rating|rating|score)=["\'](\d(?:\.\d{1,2})?)["\']', html, flags=re.I)
+        if m:
+            try:
+                rv = float(m.group(1))
+                if 0.5 <= rv <= 5.0:
+                    page_rating = round(rv, 1)
+            except ValueError:
+                pass
+    if page_count is None:
+        m = re.search(r'data-(?:number-of-reviews|review-count|rating-count)=["\'](\d[\d,]*)["\']', html, flags=re.I)
+        if m:
+            try:
+                c = int(m.group(1).replace(",", ""))
+                if c > 0:
+                    page_count = c
+            except ValueError:
+                pass
+
     if not reviews:
-        for m in re.findall(r'itemprop=["\']reviewBody["\'][^>]*>(.*?)</', html, flags=re.I | re.S)[:5]:
-            clean = " ".join(re.sub(r"<[^>]+>", " ", m).split())
-            if len(clean) >= 15:
-                reviews.append({
-                    "author": "Customer",
-                    "rating": None,
-                    "text": clean,
-                    "source": source_domain,
-                })
+        for pat in (
+            r'itemprop=["\']reviewBody["\'][^>]*>(.*?)</',
+            r'class=["\'][^"\']*jdgm-rev__body[^"\']*["\'][^>]*>(.*?)</div>',
+        ):
+            for m in re.findall(pat, html, flags=re.I | re.S)[:5]:
+                clean = " ".join(re.sub(r"<[^>]+>", " ", m).split())
+                if len(clean) >= 15:
+                    reviews.append({
+                        "author": "Customer",
+                        "rating": None,
+                        "text": clean,
+                        "source": source_domain,
+                    })
+            if reviews:
+                break
     return page_price, page_rating, page_count, reviews[:6]
 
 
@@ -444,7 +520,12 @@ async def _scrape_page_reviews(url: str) -> tuple[float | None, float | None, in
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
             "Accept-Language": "en-IN,en;q=0.9",
+            "Upgrade-Insecure-Requests": "1",
+            "Sec-Fetch-Dest": "document",
+            "Sec-Fetch-Mode": "navigate",
+            "Sec-Fetch-Site": "none",
         }
         async with httpx.AsyncClient(timeout=8, follow_redirects=True, headers=headers) as client:
             r = await client.get(url)
